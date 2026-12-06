@@ -85,14 +85,13 @@ function rpc(url) {
     report.push(info);
   }
 
-  // Linux-ветка: версия движка и стратегии из реального релиза
-  const linux = await evaluate(`(async () => {
+  // Версии Zapret: список релизов и выбор без установки
+  const versionsInfo = await evaluate(`(async () => {
     const info = await window.api.info();
-    const diag = await (window.api.linuxDiagnostics ? window.api.linuxDiagnostics() : null);
-    const strat = await (window.api.linuxStrategies ? window.api.linuxStrategies() : null);
-    return { info: info && { version: info.version, isLinux: info.isLinux, engine: info.engine, strategies: info.strategies },
-             diag: diag && { engine: !!diag.engine, nft: !!diag.nft, installed: diag.installed },
-             strategies: strat && (strat.list ? strat.list.length : 0) };
+    const v = await window.api.zapretVersions(false);
+    return { version: info.version, engine: info.engine, channel: info.zapretChannel,
+             count: v && v.ok ? v.list.length : -1,
+             first: v && v.ok && v.list[0] ? v.list[0].version + '/' + v.list[0].engine : null };
   })()`);
 
   console.log('--- разделы');
@@ -102,7 +101,7 @@ function rpc(url) {
     if (!okRow) bad++;
     console.log(`${okRow ? '✓' : '✗'} ${r.page.padEnd(12)} символов=${String(r.chars).padStart(5)} узлов=${String(r.nodes).padStart(4)}  ${r.head.slice(0, 50)}`);
   }
-  console.log('--- linux API:', JSON.stringify(linux));
+  console.log('--- версии Zapret:', JSON.stringify(versionsInfo));
   if (consoleErrors.length) { console.log('--- ошибки:', consoleErrors.slice(0, 5).join('\n')); bad++; }
   console.log(bad ? `\n✗ ИНТЕРФЕЙС: проблем ${bad}` : `\n✓ ИНТЕРФЕЙС: все ${report.length} разделов отрисованы и заполнены`);
   c.close();

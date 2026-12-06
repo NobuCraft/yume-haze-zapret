@@ -1,38 +1,27 @@
-# Yume Haze Zapret 2.3.0
+# Yume Haze Zapret 2.4.0
 
-Графическая оболочка для **Zapret** ([Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube/releases))
-— обход блокировок Discord, YouTube и других сервисов. Работает в **Windows** и **Linux**.
-Интерфейс: обзор с «орбом» питания, страницы Zapret/TG WS Proxy, тесты, автоподбор,
-обновления, журнал, настройки — и всё это работает, а не рисует заглушки.
+Приложение для Windows — графическая оболочка для **Zapret**
+([Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube/releases))
+и **TG WS Proxy** ([Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy/releases)):
+обход блокировок Discord, YouTube и других сервисов.
 
-## 0. Linux (CachyOS, Arch, Debian/Ubuntu, Fedora)
+## 0. Какая версия Zapret
 
-В Linux-сборке вместо `winws.exe` + WinDivert работает **свой движок `hz-nfq`**
-на NFQUEUE: те же приёмы, что в стратегиях Flowseal (`multisplit`, `fake` + `repeats`,
-списки доменов, ipset, `ip-id=zero`, `cutoff`, `any-protocol`).
-Стратегии берутся из релиза Flowseal и разбираются из `.bat` — таблицы не зашиты.
+В разделе **Обновления → Версия Zapret** можно выбрать любой релиз Flowseal —
+приложение скачает и поставит именно его. Версии устроены по-разному, и это учтено:
 
-```bash
-# 1. зависимости (nftables, libnetfilter_queue, компилятор)
-./linux/install.sh            # сам определит pacman / apt / dnf
+| Версия | Движок | Особенности |
+|---|---|---|
+| **2.0.x** (2.0.0, 2.0.0-rc…) | `bin\winws2.exe` | профили на Lua (`lua\*.lua`), `--lua-desync`, режим YouTube WS |
+| **1.10.x** (1.10.4 и старше) | `bin\winws.exe` | классические `--dpi-desync`, 22 стратегии |
 
-# 2. запуск
-./release/YumeHazeZapret-2.3.0-x86_64.AppImage
-# либо .deb:  sudo apt install ./release/yume-haze-zapret_2.3.0_amd64.deb
-```
-
-* Приложение работает **без root**. Пароль polkit спрашивается один раз — для правил
-  `nftables` и запуска движка.
-* «Zapret» → «Обновления» → «Установить» скачает релиз Flowseal (1.10.4) и соберёт профиль
-  под выбранную стратегию.
-* Служба systemd (`yume-haze-zapret.service`) — чтобы обход поднимался при загрузке.
-* Проверить руками: `nft list table inet hzq`, `hz-nfq --selftest`.
-* Пошаговая инструкция для CachyOS (зависимости, первый запуск, автозапуск, частые ошибки) —
-  [`УСТАНОВКА-NA-CACHYOS.md`](УСТАНОВКА-NA-CACHYOS.md).
-
-Почему не zapret для Linux «как есть»: winws.exe — Windows-бинарь с WinDivert, под Linux
-он не запускается. Поэтому движок свой, но совместимый по смыслу стратегий и по формату
-списков — те же `list-general.txt`, `^домены`, CIDR.
+* Список версий берётся из GitHub (`releases?per_page=30`), предрелизы помечены.
+* При смене версии папка Zapret пересоздаётся целиком — иначе остаются `.bat`
+  от другого движка; **свои списки доменов и IPset при этом сохраняются**.
+* Автообновление самого zapret (`utils\check_updates.enabled`) принудительно выключено:
+  иначе он сам «обновлялся» до последнего релиза и затирал выбранную версию.
+* Если сохранённой стратегии нет в новой версии — приложение само переключится
+  на `general.bat`, чтобы запуск не падал.
 
 ---
 
@@ -54,7 +43,7 @@ npm start
 
 ## 2. Готовые сборки
 
-Windows: установщик собирается командой `npm run dist:nsis`; Linux: `npm run dist:linux` (AppImage, deb, tar.gz) → `release/YumeHazeZapret-<версия>-setup.exe`
+Установщик собирается командой `npm run dist:win` → `release/YumeHazeZapret-<версия>-x64-setup.exe`
 (NSIS, x64, ~81 МБ).
 
 Готовый файл текущей версии — в разделе [Releases](https://github.com/NobuCraft/yume-haze-zapret/releases/latest).
@@ -222,26 +211,30 @@ node scripts/selftest.js && node scripts/elevation-test.js && node scripts/spawn
 
 ```bash
 node scripts/selftest.js        # 56 тестов: разбор .bat, IPset, списки, IPC ↔ preload
-node scripts/linux-test.js      # 15 тестов Linux: движок, nft, профиль, списки, адаптер
-linux/engine/hz-nfq --selftest  # самопроверка C-движка (сборка: make -C linux/engine)
+node scripts/versions-test.js   # 13 тестов выбора версии: 2.0.x/1.10.x, Lua, смена версии, списки
 xvfb-run -a node scripts/electron-smoke.js   # окно поднимается без ошибок в консоли и журнале
-xvfb-run -a node scripts/ui-check.js         # все 8 разделов отрисовываются и заполнены данными
 ```
 
 `ui-check.js` подключается к живому окну по DevTools-протоколу, кликает каждый пункт меню
 и проверяет, что страница содержит текст, элементы и в ней нет `undefined`/`NaN`/«не загрузилось»
 (ровно та регрессия, которая была в 2.2.0). `electron-smoke.js` дополнительно ловит исключения
-главного процесса — именно он поймал `Cannot access 'TG_STUB' before initialization` в 2.3.0.
+главного процесса.
+
+`versions-test.js` ставит настоящие архивы Flowseal (2.0.0 и 1.10.4) во временную папку и
+проверяет: правильный движок, наличие `lua\`, разбор аргументов всех стратегий обеих версий,
+сохранение пользовательских списков при смене версии, отсутствие смешанных папок.
 
 ```bash
 python3 scripts/ui-check.py      # требует pip install playwright && playwright install chromium
 ```
 Проходит по всем экранам, кликает кнопки и сохраняет скриншоты в папку `shots/` рядом с проектом.
 
-Дополнительно проверено при разработке (в Linux-песочнице):
-* полный цикл установки Zapret — скачивание релиза 1.10.4, распаковка, раскладка,
-  создание списков, разбор аргументов **всех 22** `.bat` (переменные `%BIN%`, `%LISTS%`,
-  `%GameFilterTCP/UDP%` и экранирование `^!` раскрываются правильно);
+Дополнительно проверено при разработке (в Linux-песочнице, установка гоняется с
+`YH_ALLOW_INSTALL_ANY_OS=1`):
+* полный цикл установки обеих версий — скачивание, распаковка, раскладка, списки,
+  разбор аргументов **всех 46** `.bat` (22 у 1.10.4 и 24 у 2.0.0): переменные `%BIN%`,
+  `%LISTS%`, `%LUA%`, `%GameFilter*%`, `%YoutubeWSProfile%` и продолжения строк `^`
+  (в 2.0.x между ними есть пустые строки) раскрываются правильно;
 * скачивание `TgWsProxy_windows.exe` (20.8 МБ, валидный PE-файл);
 * запуск настоящего Electron: окно создаётся, IPC работает, рендер строит 22 карточки стратегий,
   QR-код генерируется, запросы доступности и диагностика выполняются без ошибок в консоли.

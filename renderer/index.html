@@ -933,6 +933,16 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
             </div>
           </div>
           <div class="card mt"><h3>Компоненты</h3><div class="mt" id="compList"></div></div>
+          <div class="card mt">
+            <div class="between" style="flex-wrap:wrap">
+              <div><h3>Версия Zapret</h3><div class="sub" id="verSub">Выберите релиз Flowseal — 1.10.x работает на winws.exe, 2.0.x на winws2.exe с Lua</div></div>
+              <div class="row" style="gap:8px">
+                <div class="search"><i data-i="search"></i><input class="input" id="verSearch" placeholder="Поиск версии…"></div>
+                <button class="btn sm ghost" data-act="verRefresh" title="Запросить список релизов заново"><i data-i="refresh"></i>Обновить список</button>
+              </div>
+            </div>
+            <div class="mt" id="verList"><div class="empty">Загрузка списка версий…</div></div>
+          </div>
           <div class="grid-2 mt">
             <div class="card">
               <h3>Автообновление</h3>
@@ -946,7 +956,8 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
             <div class="card">
               <h3>Что нового</h3>
               <ul class="changelog mt" id="changelog">
-                <li><code>1.10.4</code><span>Zapret: обновлён стандартный TLS-фейк в ALT11/ALT12/EXP/SIMPLE FAKE ALT2, новый IPset, детект Happ в диагностике.</span></li>
+                <li><code>2.0.0</code><span>Zapret 2.0.0: движок winws2.exe с Lua-профилями, режим YouTube WS, новые списки. Ставится выбором версии выше.</span></li>
+                <li><code>1.10.4</code><span>Zapret 1.10.x: классический winws.exe и --dpi-desync. Остаётся доступным для откату.</span></li>
                 <li><code>v1.11.4</code><span>TG WS Proxy: стабильнее переподключение пула, HTTP/2 мультиплексирование медиа.</span></li>
                 <li><code>2.1.0</code><span>Yume Haze: автоподбор стратегий, игровой фильтр, IPset, диагностика, журнал.</span></li>
               </ul>

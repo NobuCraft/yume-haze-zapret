@@ -13,6 +13,7 @@ function defaults() {
       installDir: null,                       // null → <userData>/zapret
       binPath: null,                          // необязательный путь к zapret вручную
       strategy: 'general.bat',
+      channel: null,                          // null → последняя стабильная версия Flowseal
       gameFilter: { mode: 'off', tcp: '1024-65535', udp: '1024-65535' },
       ipsetMode: 'loaded',                    // loaded | any | none
       lists: {

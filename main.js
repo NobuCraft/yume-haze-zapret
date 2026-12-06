@@ -7,27 +7,8 @@ const fs = require('fs');
 const util = require('./src/util');
 const config = require('./src/config');
 const log = require('./src/logger');
-const zapret = process.platform === 'linux' ? require('./src/zapret-linux') : require('./src/zapret');
-/* TG WS Proxy — Windows-бинарь. В Linux-сборке подменяем заглушкой:
-   интерфейс показывает «только Windows» вместо ошибки «не удалось запустить». */
-const TG_STUB = {
-  available: false,
-  PINNED_VERSION: '—',
-  exeExists: () => false,
-  installedVersion: () => null,
-  status: async () => ({ running: false, available: false, installed: false, version: null, platform: 'linux' }),
-  start: async () => ({ ok: false, error: 'TG WS Proxy доступен только в Windows' }),
-  stop: async () => ({ ok: true }),
-  restart: async () => ({ ok: false, error: 'только Windows' }),
-  install: async () => ({ ok: false, error: 'только Windows' }),
-  latestRelease: async () => ({ tag: '—', notes: '', size: 0 }),
-  setConfig: async () => ({ ok: false, error: 'только Windows' }),
-  config: () => ({}),
-  logTail: () => [],
-  openTelegram: async () => ({ ok: false, error: 'только Windows' }),
-  link: () => ''
-};
-const tgws = process.platform === 'linux' ? TG_STUB : require('./src/tgws');
+const zapret = require('./src/zapret');
+const tgws = require('./src/tgws');
 const net = require('./src/net');
 const updates = require('./src/updates');
 
@@ -356,43 +337,15 @@ function registerIpc() {
   ipcMain.handle('app:info', wrap(async () => ok({
     version: require('./package.json').version,
     platform: process.platform,
-    isLinux: process.platform === 'linux',
-    engine: process.platform === 'linux' && zapret.engine ? 'hz-nfq' : 'winws.exe',
-    /* Linux: список стратегий берём из реально установленного релиза Flowseal,
-       поэтому renderer не подставляет «22 Windows-стратегии из макета» */
-    strategiesLive: process.platform === 'linux',
     admin: await util.isAdmin(),
     paths: util.paths(),
-    zapretVersion: process.platform === 'linux'
-      ? (zapret.installedVersion() || 'не установлен')
-      : zapret.ZAPRET_VERSION,
-    // Windows: 22 стратегии из макета, Linux: реальные .bat из релиза Flowseal
-    strategies: process.platform === 'linux'
-      ? zapret.strategiesList().length
-      : require('./src/assets/strategies').STRATEGIES.length,
-    tgVersion: process.platform === 'linux' ? 'только Windows' : (tgws.installedVersion() || tgws.PINNED_VERSION)
+    zapretVersion: zapret.installedVersion() || zapret.ZAPRET_VERSION,
+    /* версия Flowseal, которую ставим по умолчанию (её можно сменить в «Обновлениях») */
+    zapretChannel: zapret.channel(),
+    engine: zapret.engineName(),
+    strategies: zapret.statusStrategies().length,
+    tgVersion: tgws.installedVersion() || tgws.PINNED_VERSION
   })));
-
-  /* Состояние Linux-движка (nft + hz-nfq): используется разделом «Драйвер» */
-  ipcMain.handle('linux:diagnostics', wrap(async () => {
-    if (process.platform !== 'linux') return ok({ supported: false });
-    const d = await zapret.diagnostics();
-    return ok({ supported: true, ...d });
-  }));
-  ipcMain.handle('linux:strategies', wrap(async () => {
-    if (process.platform !== 'linux') return ok({ supported: false, list: [] });
-    const list = zapret.strategiesList();
-    log.info('LINUX', `стратегии: ${list.length}`);
-    return ok({ supported: true, list, strategies: list });
-  }));
-  ipcMain.handle('linux:installEngine', wrap(async () => {
-    if (process.platform !== 'linux') return ok({ supported: false });
-    return ok(zapret.engine.installEngine());
-  }));
-  ipcMain.handle('linux:engineLog', wrap(async () => {
-    if (process.platform !== 'linux') return ok({ supported: false });
-    return ok({ supported: true, log: zapret.engine.engineLog(), tail: zapret.engine.tailLog(zapret.engine.engineLog(), 80) });
-  }));
 
   ipcMain.handle('app:state', wrap(async () => {
     const [z, t] = await Promise.all([zapret.status(), tgws.status()]);
@@ -638,7 +591,7 @@ function registerIpc() {
   ipcMain.handle('updates:checkComponents', wrap(async (force) => {
     // принудительно обновляем кэш релизов Zapret и TG, затем проверяем заново
     try { await zapret.latestRelease({ force: true }); } catch (_) {}
-    if (process.platform !== 'linux') { try { await require('./src/tgws').latestRelease(); } catch (_) {} }
+    try { await require('./src/tgws').latestRelease(); } catch (_) {}
     updateInfo = await updates.check({ force: true });
     pushState();
     return ok({ info: updateInfo });
@@ -649,9 +602,12 @@ function registerIpc() {
     pushState(); refreshTray();
     return ok(r);
   }));
-  ipcMain.handle('updates:install', wrap(async (target) => {
+  ipcMain.handle('updates:install', wrap(async (arg) => {
+    // старый вызов — строка 'zapret'; новый — { target, version }
+    const target = typeof arg === 'string' ? arg : (arg && arg.target);
+    const wantVersion = typeof arg === 'object' && arg ? arg.version : null;
     if (target === 'zapret') {
-      const r = await zapret.install({ onProgress: p => send('progress', { target: 'zapret', ...p }) });
+      const r = await zapret.install({ version: wantVersion, onProgress: p => send('progress', { target: 'zapret', ...p }) });
       updateInfo = await updates.check({ force: true });
       pushState();
       return ok(r);
@@ -665,6 +621,19 @@ function registerIpc() {
     const r = await updates.updateAll({ onProgress: p => send('progress', { target: 'all', ...p }) });
     updateInfo = await updates.check({ force: true });
     pushState();
+    return ok(r);
+  }));
+
+  /* ---- выбор версии Zapret ---- */
+  ipcMain.handle('zapret:versions', wrap(async (force) => {
+    const list = await zapret.availableVersions({ force: !!force });
+    return ok({ list, channel: zapret.channel(), installed: zapret.installedVersion(), engine: zapret.engineName() });
+  }));
+  ipcMain.handle('zapret:setChannel', wrap(async (version) => {
+    log.info('ZAPRET', 'Смена версии Zapret: ' + version);
+    const r = await zapret.setChannel(version, { onProgress: p => send('progress', { target: 'zapret', ...p }) });
+    updateInfo = await updates.check({ force: true });
+    pushState(); refreshTray();
     return ok(r);
   }));
 

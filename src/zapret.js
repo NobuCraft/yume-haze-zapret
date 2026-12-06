@@ -11,44 +11,64 @@ const config = require('./config');
 const log = require('./logger');
 const { STRATEGIES, ZAPRET_VERSION, gameFilterModeToFlag } = require('./assets/strategies');
 
-const WINWS = 'winws.exe';
-const RELEASES_API = 'https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases?per_page=15';
+const WINWS = 'winws.exe';          // движок 1.10.x
+const WINWS2 = 'winws2.exe';        // движок 2.0.x (Lua)
+const WINWS_ALL = [WINWS, WINWS2];  // оба сразу: останавливать и искать надо любые
+const versions = require('./zapret-versions');
 let releaseCache = null;      // последний найденный релиз { version, url, notes, publishedAt, at }
 
 /* Последний стабильный релиз Zapret с GitHub (кэш 10 минут).
    Раньше версия была жёстко зашита (1.10.4) и новые релизы Flowseal не подхватывались. */
 async function latestRelease({ force = false } = {}) {
   if (!force && releaseCache && Date.now() - releaseCache.at < 10 * 60 * 1000) return releaseCache;
-  try {
-    const rels = await getJson(RELEASES_API, config.get().app.useMirror);
-    const list = Array.isArray(rels) ? rels : [rels];
-    const stable = list.find(r => r && !r.prerelease && !r.draft && r.tag_name);
-    if (!stable) throw new Error('нет стабильных релизов');
-    const version = String(stable.tag_name).replace(/^v/, '');
-    const asset = (stable.assets || []).find(a => /zapret-discord-youtube.*\.zip$/i.test(a.name))
-      || (stable.assets || []).find(a => /\.zip$/i.test(a.name));
-    const info = {
-      at: Date.now(),
-      version,
-      tag: stable.tag_name,
-      url: asset ? asset.browser_download_url
-        : `https://github.com/Flowseal/zapret-discord-youtube/releases/download/${stable.tag_name}/zapret-discord-youtube-${version}.zip`,
-      page: stable.html_url,
-      notes: stable.body || '',
-      publishedAt: stable.published_at
-    };
-    releaseCache = info;
-    log.tech('ZAPRET', `последний релиз Zapret: ${version}`);
-    return info;
-  } catch (e) {
-    log.warn('ZAPRET', 'GitHub API недоступен, использую закреплённую версию ' + ZAPRET_VERSION + ': ' + e.message);
-    return releaseCache || {
-      at: Date.now(), version: ZAPRET_VERSION, tag: ZAPRET_VERSION,
-      url: `https://github.com/Flowseal/zapret-discord-youtube/releases/download/${ZAPRET_VERSION}/zapret-discord-youtube-${ZAPRET_VERSION}.zip`,
-      page: '', notes: '', publishedAt: null, fallback: true
-    };
-  }
+  const info = await versions.latestStable({ force });
+  releaseCache = { ...info, at: Date.now() };
+  if (info.notListed) log.warn('ZAPRET', 'GitHub API недоступен — беру закреплённую версию ' + info.version);
+  return releaseCache;
 }
+
+/* Выбранная пользователем версия Flowseal (channel). null → последняя стабильная. */
+function channel() { return config.get().zapret.channel || null; }
+
+/* Все доступные версии для интерфейса */
+async function availableVersions({ force = false } = {}) {
+  const c = await versions.list({ force });
+  const installed = installedVersion();
+  return c.list.map(r => ({
+    version: r.version,
+    prerelease: r.prerelease,
+    engine: r.engine,
+    engineTitle: versions.engineTitle(r.engine),
+    publishedAt: r.publishedAt,
+    size: r.size,
+    notes: (r.notes || '').slice(0, 4000),
+    url: r.page,
+    installed: installed === r.version,
+    channel: channel() === r.version
+  }));
+}
+
+/* Сменить версию: запомнить выбор и (если стоит другая) переустановить */
+async function setChannel(version, { onProgress } = {}) {
+  const v = String(version || '').trim();
+  if (!v) throw new Error('Не указана версия');
+  config.patch({ zapret: { channel: v } });
+  log.info('ZAPRET', 'Выбрана версия Flowseal ' + v);
+  if (installedVersion() === v && valid()) return { ok: true, version: v, installed: true };
+  const r = await install({ onProgress });
+  return { ...r, version: v };
+}
+
+/* Имя exe выбранной версии */
+function engineName(d = dir()) {
+  const v = installedVersion(d) || channel() || ZAPRET_VERSION;
+  for (const exe of WINWS_ALL) if (fs.existsSync(path.join(d, 'bin', exe))) return exe;
+  return versions.engineFor(v);
+}
+
+function enginePath(d = dir()) { return path.join(d, 'bin', engineName(d)); }
+function usesLua(d = dir()) { return versions.engineUsesLua(engineName(d)); }
+
 const IPSET_URL = 'https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/ipset-service.txt';
 const HOSTS_URL = 'https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/refs/heads/main/.service/hosts';
 
@@ -68,7 +88,16 @@ let busy = null;           // текущая долгая операция
 
 /* ---------------- пути ---------------- */
 function dir() { return config.zapretDir(); }
-function valid(d = dir()) { return fs.existsSync(path.join(d, 'bin', WINWS)); }
+function valid(d = dir()) {
+  const exe = WINWS_ALL.find(e => fs.existsSync(path.join(d, 'bin', e)));
+  if (!exe) return false;
+  // 2.0.x без Lua-файлов не запустится: --lua-init указывает на lua\*.lua
+  if (versions.engineUsesLua(exe)) {
+    const lua = path.join(d, 'lua');
+    if (!fs.existsSync(lua) || !fs.readdirSync(lua).some(n => /\.lua$/i.test(n))) return false;
+  }
+  return true;
+}
 function lists(d = dir()) { return path.join(d, 'lists'); }
 function batPath(file) { return path.join(dir(), file); }
 
@@ -81,10 +110,13 @@ function installedVersion(d = dir()) {
 }
 
 /* ---------------- установка ---------------- */
-async function install({ onProgress } = {}) {
-  if (!IS_WIN) throw new Error('Zapret работает только в Windows');
+async function install({ onProgress, version: wantVersion } = {}) {
+  // проверка платформы: запускать движок можно только в Windows, но распаковку
+  // и раскладку файлов тесты прогоняют и на Linux (YH_ALLOW_INSTALL_ANY_OS=1)
+  if (!IS_WIN && !process.env.YH_ALLOW_INSTALL_ANY_OS) throw new Error('Zapret работает только в Windows');
   const target = dir();
-  const rel = await latestRelease();
+  if (wantVersion) config.patch({ zapret: { channel: wantVersion } });
+  const rel = await versions.info(wantVersion || channel(), { force: true });
   const version = rel.version || ZAPRET_VERSION;
   const zipPath = path.join(paths().downloads, `zapret-${version}.zip`);
   const tmpDir = path.join(paths().downloads, 'zapret-tmp');
@@ -122,19 +154,68 @@ async function install({ onProgress } = {}) {
   if (onProgress) onProgress({ stage: 'extract', pct: 70, text: 'Копирование файлов' });
   stopQuiet();
   await new Promise(r => setTimeout(r, 600));
-  if (fs.existsSync(target) && !valid(target)) rmrf(target);
+
+  /* Смена версии: набор .bat у 1.10.x и 2.0.x разный, поэтому старую папку
+     нужно заменить целиком (иначе остаются стратегии winws2.exe и счётчик путается).
+     Пользовательские списки при этом сохраняем. */
+  const prev = installedVersion(target);
+  const switching = fs.existsSync(target) && prev && prev !== version;
+  let saved = null;
+  if (switching) {
+    saved = saveUserLists(target);
+    rmrf(target);
+    log.info('ZAPRET', `Смена версии ${prev} → ${version}: папка Zapret пересоздана, списки сохранены`);
+  } else if (fs.existsSync(target) && !valid(target)) {
+    saved = saveUserLists(target);
+    rmrf(target);
+  }
   ensureDir(target);
   copyDir(root, target);
+  if (saved) restoreUserLists(target, saved);
 
-  if (!valid(target)) throw new Error('В скачанном архиве нет bin\\winws.exe — возможно, релиз Flowseal изменил структуру. Попробуйте «Обновить» ещё раз.');
+  if (!valid(target)) throw new Error(`В архиве ${version} нет ожидаемого движка (bin\\${versions.engineFor(version)}${versions.engineUsesLua(versions.engineFor(version)) ? ' и lua\\*.lua' : ''}) — структура релиза изменилась.`);
   ensureUserLists(target);
+  /* zapret умеет сам себя обновлять (service.bat check_updates): файл-флаг заставляет
+     его качать latest и затирать выбранную пользователем версию. Гасим принудительно. */
+  disableSelfUpdate(target);
   applyGameFilterFile(target);
   applyIpsetMode(target, config.get().zapret.ipsetMode, { silent: true });
+  /* Набор .bat у 1.10.x и 2.0.x разный: если сохранённая стратегия исчезла —
+     переключаемся на общую, иначе winws не запустится после смены версии. */
+  const strat = config.get().zapret.strategy;
+  if (!fs.existsSync(path.join(target, strat))) {
+    const fallback = fs.existsSync(path.join(target, 'general.bat')) ? 'general.bat' : (listStrategies(target)[0] || strat);
+    config.patch({ zapret: { strategy: fallback } });
+    log.warn('ZAPRET', `Стратегии ${strat} нет в ${version} — выбрана ${fallback}`);
+  }
   if (onProgress) onProgress({ stage: 'done', pct: 100, text: `Zapret ${version} установлен` });
   log.ok('ZAPRET', `Zapret ${version} установлен в ${target}`);
   try { syncUserLists(); } catch (e) { log.warn('ZAPRET', 'списки: ' + e.message); }
   invalidateHeavy();
   return { ok: true, dir: target, version };
+}
+
+/* Пользовательские списки и IPset переживают смену версии */
+const USER_LIST_FILES = ['list-general-user.txt', 'list-exclude-user.txt', 'ipset-exclude-user.txt', 'ipset-all.txt.backup'];
+function saveUserLists(d = dir()) {
+  const L = lists(d);
+  const out = {};
+  for (const f of USER_LIST_FILES) {
+    const p = path.join(L, f);
+    try { if (fs.existsSync(p)) out[f] = fs.readFileSync(p, 'utf8'); } catch (_) {}
+  }
+  return out;
+}
+function restoreUserLists(d = dir(), saved = {}) {
+  const L = lists(d);
+  ensureDir(L);
+  for (const [f, body] of Object.entries(saved)) {
+    const p = path.join(L, f);
+    try {
+      // не затираем непустые «свои» файлы, которые пришли в архиве
+      if (!fs.existsSync(p) || fs.statSync(p).size === 0 || /-user\.txt$/i.test(f)) fs.writeFileSync(p, body, 'utf8');
+    } catch (e) { log.warn('ZAPRET', `список ${f}: ${e.message}`); }
+  }
 }
 
 function copyDir(src, dest) {
@@ -147,6 +228,14 @@ function copyDir(src, dest) {
       try { fs.copyFileSync(s, d); } catch (e) { log.warn('ZAPRET', `Не удалось скопировать ${it.name}: ${e.message}`); }
     }
   }
+}
+
+/* Выключаем «Auto-Update Check» самого zapret (иначе выбранная версия затирается) */
+function disableSelfUpdate(d = dir()) {
+  const f = path.join(d, 'utils', 'check_updates.enabled');
+  try {
+    if (fs.existsSync(f)) { fs.rmSync(f, { force: true }); log.info('ZAPRET', 'Автообновление самого zapret отключено (версией управляет Yume Haze)'); }
+  } catch (_) {}
 }
 
 function ensureUserLists(d = dir()) {
@@ -276,6 +365,9 @@ async function updateIpset() {
   ensureDir(path.dirname(file));
   if (fs.existsSync(file)) { try { fs.copyFileSync(file, file + '.backup'); } catch (_) {} }
   fs.writeFileSync(file, text, 'utf8');
+  // 2.0.0 держит резервную копию рядом (ipset-all.txt.backup) — обновляем и её,
+  // иначе переключение «По списку» вернёт старый список
+  try { fs.copyFileSync(file, file + '.backup'); } catch (_) {}
   const st = ipsetState();
   log.ok('ZAPRET', `IPset обновлён: ${st.lines} записей`);
   return st;
@@ -350,15 +442,40 @@ function listInfo() {
   return out;
 }
 
+/* Стратегии, реально лежащие в папке (набор отличается у 1.10.x и 2.0.x) */
+function listStrategies(d = dir()) {
+  try {
+    return fs.readdirSync(d).filter(n => /\.bat$/i.test(n) && !/^service\.bat$/i.test(n))
+      .sort((a, b) => {
+        const ai = /\(/.test(a) ? 1 : 0, bi = /\(/.test(b) ? 1 : 0;
+        return ai - bi || a.localeCompare(b, 'en', { numeric: true });
+      });
+  } catch (_) { return []; }
+}
+
+/* Метаданные стратегий для интерфейса: описание из макета + реальный файл */
+function statusStrategies() {
+  const have = new Set(listStrategies());
+  const known = STRATEGIES.filter(s => have.has(s.file));
+  const extra = [...have].filter(f => !STRATEGIES.some(s => s.file === f))
+    .map(file => ({ file, name: file.replace(/\.bat$/i, ''), group: 'Flowseal', note: 'Стратегия из установленной версии Zapret.', feats: [] }));
+  return [...known, ...extra];
+}
+
 /* ---------------- процессы ---------------- */
 async function winwsPids() {
-  const list = await findProcessByName(WINWS);
-  return list.map(x => x.pid);
+  const all = [];
+  for (const exe of WINWS_ALL) {
+    try { all.push(...(await findProcessByName(exe)).map(x => x.pid)); } catch (_) {}
+  }
+  return all;
 }
 
 function stopQuiet() {
   if (!IS_WIN) return;
-  try { spawn('taskkill', ['/F', '/IM', WINWS], { windowsHide: true, detached: true }).on('error', () => {}).unref(); } catch (_) {}
+  for (const exe of WINWS_ALL) {
+    try { spawn('taskkill', ['/F', '/IM', exe], { windowsHide: true, detached: true }).on('error', () => {}).unref(); } catch (_) {}
+  }
 }
 
 
@@ -406,7 +523,7 @@ function driverMissingHint(state) {
    Возвращает { ok, pids, code, output, hint } */
 async function spawnWinws(file, { wait = 9000 } = {}) {
   const args = parseBatArgs(file, dir());
-  const exe = path.join(dir(), 'bin', 'winws.exe');
+  const exe = enginePath();
   const argv = Array.isArray(args) ? args : tokenizeArgs(args);
   log.tech('ZAPRET', `команда: "${exe}" ${argv.join(' ')}`);
   if (!fs.existsSync(exe)) {
@@ -478,13 +595,13 @@ async function startAsService(file) {
   const d = dir();
   const bat = file || config.get().zapret.strategy || 'general.bat';
   if (!fs.existsSync(batPath(bat))) return { ok: false, error: `Стратегия ${bat} не найдена` };
-  const bin = path.join(d, 'bin', WINWS);
-  if (!fs.existsSync(bin)) return { ok: false, error: 'winws.exe не найден — переустановите Zapret' };
+  const bin = enginePath(d);
+  if (!fs.existsSync(bin)) return { ok: false, error: `${engineName(d)} не найден — переустановите Zapret` };
 
   const args = [].concat(parseBatArgs(bat, d)).join(' ');
   log.info('ZAPRET', `Режим службы Windows: создаю службу zapret (стратегия ${bat})`);
 
-  await killByName(WINWS).catch(() => {});
+  for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
   await sc(['stop', 'zapret'], 25000);
   await sc(['delete', 'zapret'], 20000);
   await new Promise(r => setTimeout(r, 700));
@@ -535,19 +652,14 @@ function heavyStats(d = dir(), { force = false } = {}) {
 }
 function invalidateHeavy() { heavyCache = null; }
 
-/* Версия установленного Zapret по версии самого winws.exe (в журнале он печатает
-   «github version v72.9»). Нужна, когда релиз не содержит version.txt. */
+/* Версия самого движка (winws.exe / winws2.exe) — разбором PE-ресурса, без PowerShell.
+   Раньше здесь стоял execFileSync с PowerShell: синхронный вызов до 8 секунд прямо в
+   главном процессе — это и было «Не отвечает» (в 2.3.0 починили только для драйвера,
+   для движка осталось). */
 function exeVersion() {
-  try {
-    const exe = path.join(dir(), 'bin', WINWS);
-    if (!fs.existsSync(exe)) return null;
-    const { execFileSync } = require('child_process');
-    const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
-      `(Get-Item -LiteralPath ${psQuote(exe)}).VersionInfo.FileVersion`],
-      { encoding: 'utf8', timeout: 8000, windowsHide: true });
-    const v = String(out || '').trim();
-    return v || null;
-  } catch (_) { return null; }
+  const exe = enginePath();
+  if (!fs.existsSync(exe)) return null;
+  return fileVersion(exe);
 }
 
 /* Информация о службе драйвера: состояние и путь, откуда Windows её грузит. */
@@ -592,6 +704,13 @@ async function removeConflictingDriver({ quiet = false } = {}) {
 async function preflight() {
   const problems = [];
   const info = {};
+  info.version = installedVersion();
+  info.engine = engineName();
+  /* Смешанная папка (остались .bat от другой версии) — частая причина «не запускается» */
+  const d0 = dir();
+  const hasOld = fs.existsSync(path.join(d0, 'bin', WINWS)) && fs.existsSync(path.join(d0, 'bin', WINWS2));
+  if (hasOld) problems.push('В папке Zapret лежат оба движка (winws.exe и winws2.exe) — переустановите версию в «Обновлениях», чтобы убрать лишние файлы.');
+  if (info.engine === WINWS2 && !fs.existsSync(path.join(d0, 'lua'))) problems.push('Для версии 2.x не хватает папки lua — переустановите Zapret.');
   info.driver = await serviceState('WinDivert');
   info.admin = await isAdmin();
 
@@ -641,7 +760,7 @@ async function start({ force = false } = {}) {
   // остатки прошлых запусков: второй winws.exe не сможет открыть драйвер
   const leftover = await winwsPids();
   if (leftover.length) log.info('ZAPRET', `Останавливаю прошлый winws.exe (PID ${leftover.join(', ')})`);
-  await killByName(WINWS);
+  for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
   await new Promise(r => setTimeout(r, 600));
 
   applyGameFilterFile(dir(), cfg.zapret.gameFilter);
@@ -678,7 +797,7 @@ async function start({ force = false } = {}) {
     log.info('ZAPRET', 'Драйвер не открылся — убираю службу WinDivert и повторяю запуск (драйвер загрузит сам winws.exe)');
     try {
       await removeConflictingDriver({ quiet: true });
-      await killByName(WINWS);
+      for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
       await new Promise(r => setTimeout(r, 900));
       run = await spawnWinws(file, { wait: 9000 });
       if (run.ok) log.ok('ZAPRET', 'Помогло: драйвер загружен самим winws.exe, служба не нужна');
@@ -741,7 +860,7 @@ async function waitForPids(ms = 12000) {
 async function stop({ silent } = {}) {
   if (!IS_WIN) return { ok: true };
   const had = (await winwsPids()).length > 0;
-  await killByName(WINWS);
+  for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
   startedAt = null;
   if (!silent) log.info('ZAPRET', had ? 'winws.exe остановлен' : 'winws.exe не был запущен');
   return { ok: true, stopped: had };
@@ -798,42 +917,116 @@ function cleanArgs(argv) {
 }
 
 /* ---------------- служба Windows ---------------- */
+/* ---------- разбор .bat стратегии ----------
+   Две реализации Flowseal устроены по-разному:
+     1.10.x — `start "zapret" /min "%BIN%winws.exe" --wf-tcp=… ^` и продолжения строк
+     2.0.x  — `"%BIN%winws2.exe"`, пути к Lua-файлам, переменные %YoutubeWSOptions%,
+              %YoutubeWSProfile%, %GameFilter%
+   Общее: команда может занимать много строк, продолжение строки — `^` в конце.
+   Раньше бралась только первая строка, поэтому 2.0.x не разбирался вообще
+   («В файле нет вызова winws.exe»). */
+
+/* Значения служебных переменных из service.bat (YoutubeWS профиль, game filter) */
+function readServiceVars(d) {
+  const vars = {
+    GameFilter: '12', GameFilterTCP: '12', GameFilterUDP: '12',
+    YoutubeWSOptions: '', YoutubeWSProfile: '', YoutubeWSActions: '', YoutubeWSExtra: ''
+  };
+  try {
+    const gf = config.get().zapret.gameFilter || {};
+    const on = gf.mode && gf.mode !== 'off';
+    const tcp = on && (gf.mode === 'tcp' || gf.mode === 'all') ? (gf.tcp || '1024-65535') : '12';
+    const udp = on && (gf.mode === 'udp' || gf.mode === 'all') ? (gf.udp || '1024-65535') : '12';
+    vars.GameFilterTCP = tcp; vars.GameFilterUDP = udp; vars.GameFilter = on ? tcp + ',' + udp : '12';
+  } catch (_) {}
+
+  let txt = '';
+  try { txt = fs.readFileSync(path.join(d, 'service.bat'), 'utf8'); } catch (_) { return vars; }
+  // service.bat написан в кодировке консоли (cp866/cp1251) — берём только ASCII-часть путей и флагов
+  const mode = readYoutubeWsMode(d);
+  const modes = {};
+  const re = /^\s*call :youtube_ws_mode\s+(\S+)(?:\s+"([^"]*)")?(?:\s+"([^"]*)")?\s*$/gim;
+  let m;
+  while ((m = re.exec(txt))) modes[m[1]] = { actions: m[2] || '', extra: m[3] || '' };
+  if (mode && mode !== 'disabled' && modes[mode]) {
+    vars.YoutubeWSActions = modes[mode].actions;
+    vars.YoutubeWSExtra = modes[mode].extra;
+    vars.YoutubeWSOptions = `--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"${path.join(d, 'lua', 'wssize-compensate.lua')}" --lua-init=@"${path.join(d, 'lua', 'wssize-retry.lua')}"`
+      + (vars.YoutubeWSExtra ? ' ' + vars.YoutubeWSExtra : '');
+    vars.YoutubeWSProfile = [
+      '--name=GooglevideoWS', '--filter-tcp=443', '--hostlist-domains=googlevideo.com',
+      '--payload=all', '--in-range=-s1', '--lua-desync=wssize_first_retry',
+      '--lua-desync=wssize_compensate', '--in-range=x', '--lua-desync=wssize:wsize=1:scale=1',
+      '--payload=tls_client_hello', vars.YoutubeWSActions || '', '--new'
+    ].filter(Boolean).join(' ');
+  }
+  return vars;
+}
+
+/* Режим YouTube WS из utils\youtube_ws.enabled (2.0.x); по умолчанию ws-disorder */
+function readYoutubeWsMode(d = dir()) {
+  try {
+    const t = fs.readFileSync(path.join(d, 'utils', 'youtube_ws.enabled'), 'utf8');
+    const m = t.match(/^\s*mode=([a-z][a-z0-9-]*)\s*$/im);
+    return m ? m[1].toLowerCase() : 'ws-disorder';
+  } catch (_) { return 'ws-disorder'; }
+}
+
+/* Строка команды winws/winws2 с продолжениями (^) из текста .bat.
+   В 2.0.x после `^` встречаются ПУСТЫЕ строки — cmd их пропускает и склеивает
+   команду дальше, поэтому пустые строки в продолжении тоже пропускаем. */
+function commandBlock(txt) {
+  const all = txt.split(/\r?\n/);
+  const idx = all.findIndex(l => /winws2?\.exe/i.test(l));
+  if (idx < 0) return null;
+  const parts = [];
+  let blanks = 0;
+  for (let i = idx; i < all.length; i++) {
+    let line = all[i];
+    if (i === idx) {
+      const m = line.match(/winws2?\.exe/i);
+      line = line.slice(m.index + m[0].length).replace(/^["']/, '');
+    }
+    const cont = /\^\s*$/.test(line);
+    const body = line.replace(/\^\s*$/, '').trim();
+    if (!body) {
+      // пустая строка внутри продолжения (^) — cmd её пропускает, идём дальше
+      if (++blanks > 5) break;
+      continue;
+    }
+    blanks = 0;
+    parts.push(body);
+    if (!cont) break;                  // последняя строка команды
+  }
+  return parts.length ? parts.join(' ') : null;
+}
+
 function parseBatArgs(file, d = dir()) {
   const p = path.join(d, file);
   let txt = fs.readFileSync(p, 'utf8');
-  // склеиваем строки продолжения (^ в конце)
-  txt = txt.replace(/\^\r?\n/g, ' ');
-  const idx = txt.indexOf('winws.exe');
-  if (idx < 0) throw new Error('В файле нет вызова winws.exe');
-  // отрезаем от «winws.exe» до конца команды; в .bat аргументы стоят в кавычках
-  //   "%BIN%winws.exe" " --wf-tcp=... "
-  // поэтому обрамляющие кавычки снимаем, иначе первый аргумент склеивается с ними
-  // и winws.exe не видит портов → «must specify port or/and partial raw filter»
-  const tail = txt.slice(idx + 'winws.exe'.length);
-  const firstNl = tail.search(/\r?\n/);
-  const firstLine = (firstNl < 0 ? tail : tail.slice(0, firstNl)).trim();
-  // в большинстве стратегий аргументы начинаются на ТОЙ ЖЕ строке, что и winws.exe,
-  // поэтому склеивать с остальными строками нельзя: в файле дальше идут вызовы
-  // service.bat load_game_filter, set "BIN=..." и другие строки — они попадали в аргументы
-  // и winws.exe падал с «invalid arguments» / ошибкой 123.
-  const rest = firstLine;
-  const gf = config.get().zapret.gameFilter;
-  const gOn = gf.mode !== 'off';
-  const gTcp = gOn && (gf.mode === 'tcp' || gf.mode === 'all') ? (gf.tcp || '1024-65535') : '12';
-  const gUdp = gOn && (gf.mode === 'udp' || gf.mode === 'all') ? (gf.udp || '1024-65535') : '12';
-  let args = rest
+  const block = commandBlock(txt);
+  if (block === null) throw new Error('В файле нет вызова winws.exe / winws2.exe');
+
+  const vars = readServiceVars(d);
+  let args = block
     .replace(/%BIN%/g, path.join(d, 'bin') + path.sep)
     .replace(/%LISTS%/g, path.join(d, 'lists') + path.sep)
-    .replace(/%GameFilterTCP%/g, gTcp)
-    .replace(/%GameFilterUDP%/g, gUdp)
+    .replace(/%LUA%/g, path.join(d, 'lua') + path.sep)
+    .replace(/%GameFilterTCP%/g, vars.GameFilterTCP)
+    .replace(/%GameFilterUDP%/g, vars.GameFilterUDP)
+    .replace(/%GameFilter%/g, vars.GameFilter)
+    .replace(/%YoutubeWSOptions%/g, vars.YoutubeWSOptions)
+    .replace(/%YoutubeWSProfile%/g, vars.YoutubeWSProfile)
+    .replace(/%YoutubeWSActions%/g, vars.YoutubeWSActions)
     .replace(/%~dp0/g, d + path.sep)
     .trim();
-  // снимаем обрамляющие кавычки: " --wf-tcp=... " -> --wf-tcp=...
   if (args.startsWith('"')) args = args.slice(1);
   if (args.endsWith('"')) args = args.slice(0, -1);
-  args = args.trim();
-  // снимаем экранирование cmd (в .bat встречается ^! для отключения delayed expansion)
   args = args.replace(/\^(.)/g, '$1').replace(/\^/g, '');
+  // нераскрытые переменные лучше не отдавать движку: он упадёт на «invalid argument»
+  const unknown = [...new Set((args.match(/%[A-Za-z_][A-Za-z0-9_]*%/g) || []))];
+  if (unknown.length) log.warn('ZAPRET', `${file}: неизвестные переменные ${unknown.join(', ')} — заменены пустой строкой`);
+  args = args.replace(/%[A-Za-z_][A-Za-z0-9_]*%/g, ' ');
   return cleanArgs(tokenizeArgs(args));
 }
 
@@ -843,7 +1036,7 @@ async function installService() {
   const d = dir();
   const file = config.get().zapret.strategy;
   const args = [].concat(parseBatArgs(file, d)).join(' ');
-  const bin = path.join(d, 'bin', WINWS);
+  const bin = enginePath(d);
   await stop({ silent: true });
   await exec('sc.exe', ['stop', 'zapret']);
   await exec('sc.exe', ['delete', 'zapret']);
@@ -863,7 +1056,7 @@ async function removeService() {
   if (!IS_WIN) throw new Error('Только Windows');
   await exec('sc.exe', ['stop', 'zapret'], { timeout: 30000 });
   await exec('sc.exe', ['delete', 'zapret']);
-  await killByName(WINWS);
+  for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
   await exec('sc.exe', ['stop', 'WinDivert']);
   await exec('sc.exe', ['delete', 'WinDivert']);
   await exec('sc.exe', ['delete', 'WinDivert14']);
@@ -986,13 +1179,13 @@ async function verifyDriverLoads(file) {
       // процесс живёт дольше 4 секунд → драйвер открылся, гасим пробник
       try { child.kill(); } catch (_) {}
       await new Promise(r => setTimeout(r, 400));
-      await killByName(WINWS);
+      for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
       return { ok: true, code: null, output: out.trim() };
     }
   } catch (e) {
     return { ok: false, code: null, output: e.message };
   }
-  await killByName(WINWS);
+  for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
   return { ok: code === 0, code, output: out.trim().slice(-800) };
 }
 
@@ -1003,7 +1196,7 @@ async function removeDriver() {
     e.code = 'ELEVATION_REQUIRED';
     throw e;
   }
-  await killByName(WINWS);
+  for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
   const r = await removeConflictingDriver({ quiet: true });
   log.info('ZAPRET', r.ok ? 'Служба WinDivert удалена — драйвер загрузит сам winws.exe' : 'Службу WinDivert удалить не удалось (возможно, драйвер занят)');
   return { ok: r.ok, state: await serviceState('WinDivert') };
@@ -1092,12 +1285,21 @@ async function diagnostics() {
 
   const d = dir();
   const ver = installedVersion(d);
+  const exe = engineName(d);
   push('Zapret', valid(d) ? 'ok' : 'bad',
-    valid(d) ? `Установлен ${ver} · ${d}` : 'Не найден bin\\winws.exe',
-    'Откройте «Обновления» и установите Zapret 1.10.4.');
+    valid(d) ? `Установлен ${ver || '—'} · движок bin\\${exe} · ${d}` : `Не найден bin\\${exe}`,
+    'Откройте «Обновления» → «Версия Zapret» и установите нужный релиз.');
+
+  if (valid(d) && versions.engineUsesLua(exe)) {
+    const luaDir = path.join(d, 'lua');
+    const luaFiles = fs.existsSync(luaDir) ? fs.readdirSync(luaDir).filter(f => /\.lua$/i.test(f)) : [];
+    push('Lua-профили (2.0.x)', luaFiles.length >= 3 ? 'ok' : 'bad',
+      luaFiles.length ? `lua\\: ${luaFiles.join(', ')}` : 'Папка lua пуста',
+      'Без lua\\*.lua движок winws2.exe не запустится — переустановите версию.');
+  }
 
   const pids = await winwsPids();
-  push('Процесс winws.exe', pids.length ? 'ok' : 'warn',
+  push(`Процесс ${exe}`, pids.length ? 'ok' : 'warn',
     pids.length ? `Работает (PID ${pids.join(', ')})` : 'Не запущен',
     'Нажмите «Включить» на странице Zapret.');
 
@@ -1175,7 +1377,9 @@ async function status() {
     pids,
     startedAt: startedAt && pids.length ? startedAt : null,
     strategy: config.get().zapret.strategy,
-    strategies: STRATEGIES,
+    strategies: statusStrategies(),
+    channel: channel(),
+    engine: engineName(d),
     service: { installed: svc !== 'not-installed', state: svc },
     gameFilter: readGameFilter(d),
     ipset: heavy.ipset,
@@ -1238,7 +1442,10 @@ function detectExisting() {
 }
 
 module.exports = {
-  WINWS, ZAPRET_VERSION, latestRelease, dir, valid, lists, batPath, installedVersion,
+  WINWS, WINWS2, WINWS_ALL, ZAPRET_VERSION, latestRelease, dir, valid, lists, batPath, installedVersion,
+  /* выбор версии */
+  channel, setChannel, availableVersions, engineName, enginePath, usesLua,
+  listStrategies, statusStrategies, versions,
   releaseKnown: () => (releaseCache ? releaseCache.version : null), exeVersion,
   heavyStats, invalidateHeavy,
   install, start, stop, restart, status, setStrategy, setGameFilter, setIpsetMode,

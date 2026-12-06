@@ -26,12 +26,19 @@ const handlers = {
 
   async zapretInstall(payload) {
     const zapret = require('./zapret');
-    return zapret.install({ onProgress: payload.onProgress });
+    // version приходит из интерфейса: пользователь сам выбирает релиз Flowseal
+    return zapret.install({ onProgress: payload && payload.onProgress, version: payload && payload.version });
   },
 
-  async zapretInstallLinux() {
-    const linux = require('./linux');
-    return linux.install({});
+  /* Список версий Flowseal (кэш 10 минут) — сеть не должна трогать UI-поток */
+  async zapretVersions(payload) {
+    const zapret = require('./zapret');
+    return { list: await zapret.availableVersions({ force: !!(payload && payload.force) }) };
+  },
+
+  async zapretSetChannel(payload) {
+    const zapret = require('./zapret');
+    return zapret.setChannel(payload && payload.version, { onProgress: payload && payload.onProgress });
   },
 
   async updateCheck() {
@@ -45,8 +52,7 @@ const handlers = {
   },
 
   async discordCache() {
-    const zap = process.platform === 'linux' ? require('./zapret-linux') : require('./zapret');
-    return zap.clearDiscordCache();
+    return require('./zapret').clearDiscordCache();
   },
 
   async listInfo() {

@@ -17,10 +17,9 @@ function on(channel, fn) {
 contextBridge.exposeInMainWorld('api', {
   /* общее */
   info: () => call('app:info'),
-  linuxDiagnostics: () => call('linux:diagnostics'),
-  linuxStrategies: () => call('linux:strategies'),
-  linuxInstallEngine: () => call('linux:installEngine'),
-  linuxEngineLog: () => call('linux:engineLog'),
+  /* выбор версии Zapret (1.10.x / 2.0.x и предрелизы) */
+  zapretVersions: (force) => call('zapret:versions', force),
+  zapretSetChannel: (version) => call('zapret:setChannel', version),
   elevate: action => call('app:elevate', action),
   state: () => call('app:state'),
   onState: fn => on('state', fn),

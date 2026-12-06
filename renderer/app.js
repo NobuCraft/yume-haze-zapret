@@ -174,6 +174,12 @@ document.addEventListener('click', e => {
     setTab(`${group}:${tabBtn.dataset.tab}`);
     return;
   }
+  const verBtn = e.target.closest('#verGrid [data-ver]');
+  if (verBtn) {
+    verState.chosen = verBtn.dataset.ver;
+    renderVersions();
+    return;
+  }
   const segBtn = e.target.closest('.seg [data-v]');
   if (segBtn) {
     const seg = segBtn.closest('.seg');
@@ -365,33 +371,13 @@ async function renderDriver() {
   const box = $('#drvInfo');
   if (!box) return;
   const r = await api.zapret.driver();
-  const d = (r && (r.driver || r)) || null;
-  /* В Linux «ok: false» — это нормальное состояние (движок ещё не включён),
-     поэтому показываем список проверок, а не «не удалось получить». */
-  if (!d || (!r.ok && d.platform !== 'linux')) {
-    box.innerHTML = `<div class="empty">Не удалось получить состояние драйвера${r && r.error ? ': ' + esc(r.error) : ''}</div>`;
-    return;
-  }
+  if (!r || !r.ok) { box.innerHTML = `<div class="empty">Не удалось получить состояние драйвера${r && r.error ? ': ' + esc(r.error) : ''}</div>`; return; }
+  const d = r.driver || r;
   const [lbl, kind] = DRV_LABEL[d.service] || [d.service || '—', 'warn'];
   const sig = d.signature;
   const sigText = sig
     ? (sig.valid ? `<span class="chip ok">подпись действительна</span>` : `<span class="chip warn">подпись: ${esc(sig.status || 'неизвестно')}</span>`)
     : '';
-  /* Linux: вместо WinDivert — nftables + hz-nfq, показываем реальные проверки движка */
-  if (d.platform === 'linux') {
-    const items = (d.items || []).map(i => ({ ok: i.ok, label: i.name, detail: i.text, warnOnly: false }));
-    const tail = (d.engine && d.engine.tail || []).filter(Boolean).slice(-8);
-    box.innerHTML = items.map(r => `
-      <div class="diag"><i class="st ${r.ok ? 'ok' : 'bad'}"></i><div class="d"><b>${esc(r.label)}</b><span>${esc(r.detail)}</span></div></div>`).join('') +
-      (d.hint ? `<div class="muted" style="font-size:12px;margin-top:8px">${esc(d.hint)}</div>` : '') +
-      (tail.length ? `<div class="mt"><b style="font-size:12px">Журнал движка</b><pre class="log" style="max-height:180px;overflow:auto;font-size:11.5px;margin-top:6px">${esc(tail.join('\n'))}</pre></div>` : '') +
-      `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-        <button class="btn primary" data-act="drvCheck">Проверить снова</button>
-        <button class="btn" data-act="drvSvc" title="systemd: обход поднимается при загрузке">Установить как службу</button>
-        <button class="btn ghost" data-act="removeSvc">Удалить службу</button>
-      </div>`;
-    return;
-  }
   const rows = [
     {
       ok: kind === 'ok' || d.service === 'not-installed', label: `Служба драйвера: ${lbl}`,
@@ -691,6 +677,37 @@ async function doAction(name, btn) {
       loadState();
       break;
     }
+    case 'verRefresh': {
+      await withBtn(btn, () => loadVersions(true));
+      break;
+    }
+    case 'verInstall': {
+      const v = verState.chosen;
+      if (!v) { toast('Версия не выбрана', 'Нажмите на карточку версии', 'warn'); break; }
+      const same = verState.installed === v;
+      if (same && !confirm(`Zapret ${v} уже установлен. Переустановить?`)) break;
+      toast('Устанавливаю Zapret ' + v, 'Стратегии и списки сохранятся', 'info', 6000);
+      const r = await withBtn(btn, () => api.zapretSetChannel(v));
+      if (r && r.ok) {
+        toast('Zapret ' + (r.version || v) + ' установлен', 'Движок ' + (S.zapret && S.zapret.engine ? S.zapret.engine : '') || '');
+        await loadVersions(true);
+      } else {
+        toast('Не удалось установить ' + v, (r && r.error) || '', 'err', 12000);
+      }
+      await loadState();
+      break;
+    }
+    case 'verNotes': {
+      const v = verState.chosen || verState.installed;
+      const item = verState.list.find(x => x.version === v);
+      if (!item) { toast('Версия не выбрана', '', 'warn'); break; }
+      showModal('Zapret ' + v + ' · что нового',
+        `<div class="notes">${esc(item.notes || 'Описание не опубликовано')}</div>
+         <div class="foot"><button class="btn sm" id="mOpen">Открыть на GitHub</button><button class="btn sm pri" id="mClose">Закрыть</button></div>`);
+      $('#mOpen').onclick = () => api.openExternal(item.url);
+      $('#mClose').onclick = closeModal;
+      break;
+    }
     case 'installZapret': {
       const r = await withBtn(btn, () => api.updates.install('zapret'));
       if (r && r.ok) toast('Zapret установлен', 'Версия ' + (r.version || 'последняя'));
@@ -929,9 +946,7 @@ function renderOverviewInner(z, t) {
   /* tg page */
   guard(() => {
   if (t) {
-    const tgLabel = S.isLinux ? 'только Windows'
-      : tOn ? 'работает' : t.installed ? 'остановлен' : 'не установлен';
-    _tChip.outerHTML = `<span class="chip ${tOn && !S.isLinux ? 'on' : ''}" id="tChip">${tgLabel}</span>`;
+    _tChip.outerHTML = `<span class="chip ${tOn ? 'on' : ''}" id="tChip">${tOn ? 'работает' : t.installed ? 'остановлен' : 'не установлен'}</span>`;
     if (document.activeElement !== $('#tgLink')) _tgLink.value = t.link;
     if (document.activeElement !== $('#tgSecret')) _tgSecret.value = t.settings.secret;
     if (document.activeElement !== $('#tgHost')) _tgHost.value = t.settings.host;
@@ -1161,6 +1176,74 @@ function summaryUpdates(info) {
   return part.join(' · ');
 }
 
+/* ---------------- версии Zapret ---------------- */
+const verState = { list: [], loading: false, at: 0, q: '' };
+
+async function loadVersions(force) {
+  const box = $('#verList');
+  if (!box) return;
+  if (!verState.list.length) box.innerHTML = '<div class="empty">Загрузка списка версий…</div>';
+  verState.loading = true;
+  try {
+    const r = await api.zapretVersions(!!force);
+    if (r && r.ok) {
+      verState.list = r.list || [];
+      verState.at = Date.now();
+      verState.channel = r.channel;
+      verState.installed = r.installed;
+      verState.engine = r.engine;
+    } else {
+      box.innerHTML = `<div class="empty">Не удалось получить список версий${r && r.error ? ': ' + esc(r.error) : ''}</div>`;
+    }
+  } catch (e) {
+    box.innerHTML = `<div class="empty">Ошибка запроса версий: ${esc(e.message)}</div>`;
+  }
+  verState.loading = false;
+  renderVersions();
+}
+
+function renderVersions() {
+  const box = $('#verList');
+  if (!box) return;
+  const sub = $('#verSub');
+  if (sub) {
+    sub.textContent = verState.installed
+      ? `Установлено: ${verState.installed} · движок ${verState.engine || '—'}`
+      : 'Zapret не установлен — выберите версию и нажмите «Установить»';
+  }
+  const q = (($('#verSearch') && $('#verSearch').value) || '').toLowerCase().trim();
+  const list = verState.list.filter(v => !q || v.version.toLowerCase().includes(q));
+  if (!verState.list.length) { box.innerHTML = '<div class="empty">Список пуст — нажмите «Обновить список»</div>'; return; }
+  if (!list.length) { box.innerHTML = '<div class="empty">Ничего не найдено</div>'; return; }
+  box.innerHTML = `<div class="opts" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))" id="verGrid">` +
+    list.map(v => {
+      const tags = [
+        v.installed ? '<span class="tag" style="background:rgba(122,255,180,.16);color:#a9ffcd">установлена</span>' : '',
+        v.prerelease ? '<span class="tag" style="background:rgba(255,207,122,.16);color:#ffe0a5">пре-релиз</span>' : '',
+        v.channel && !v.installed ? '<span class="tag">выбрана</span>' : ''
+      ].filter(Boolean).join(' ');
+      return `<button class="opt ${v.installed ? 'on' : ''}" data-ver="${esc(v.version)}" title="${esc(v.engineTitle || '')}">
+        <b><i class="rd"></i>${esc(v.version)} ${tags}</b>
+        <span>${esc(v.engineTitle || v.engine || '')}${v.publishedAt ? ' · ' + new Date(v.publishedAt).toLocaleDateString('ru-RU') : ''}</span>
+      </button>`;
+    }).join('') + '</div>' +
+    `<div class="btns mt">
+       <button class="btn pri" data-act="verInstall" id="verInstallBtn" disabled><i data-i="download"></i>Установить выбранную</button>
+       <button class="btn ghost" data-act="verNotes">Что нового</button>
+     </div>`;
+  const chosen = verState.chosen || (verState.list.find(v => v.channel) || {}).version;
+  verState.chosen = chosen;
+  $$('#verGrid [data-ver]').forEach(b => {
+    const on = b.dataset.ver === chosen;
+    b.classList.toggle('on', on);
+    b.classList.toggle('sel', on);
+    const rd = b.querySelector('.rd');
+    if (rd) rd.style.boxShadow = on ? '' : 'none';
+  });
+  const ib = $('#verInstallBtn');
+  if (ib) ib.disabled = !chosen;
+}
+
 function renderUpdates(info) {
   if (info) updateCache = info;
   const i = updateCache;
@@ -1309,7 +1392,12 @@ function refreshDynamic() {
     if (!$('#histList').childElementCount) loadHistory();
     renderPickList();
   }
-  if (ui.page === 'updates') renderUpdates(null);
+  if (ui.page === 'updates') {
+    renderUpdates(null);
+    // список версий подгружаем при входе (кэш 10 минут, force — кнопкой)
+    if (!verState.list.length && !verState.loading) loadVersions(false);
+    else renderVersions();
+  }
 }
 
 /* ---------------- события из main ---------------- */
@@ -1352,6 +1440,8 @@ api.onLogBatch(batch => {
   while (box.childElementCount > 400) box.firstElementChild.remove();
   if (atBottom) box.scrollTop = box.scrollHeight;
 });
+
+$('#verSearch') && $('#verSearch').addEventListener('input', () => renderVersions());
 
 api.onProgress(p => {
   const label = p.target === 'zapret' ? 'Zapret' : p.target === 'tg' ? 'TG WS Proxy' : 'Компоненты';
@@ -1444,21 +1534,6 @@ $('#adminBanner') && $('#adminBanner').addEventListener('click', e => {
     if ($('#tbVer')) $('#tbVer').textContent = info.version;
     if ($('#abVer')) $('#abVer').textContent = info.version;
     S.admin = !!info.admin;
-    S.isLinux = !!info.isLinux;
-    /* Linux: TG WS Proxy — Windows-бинарь, кнопки подключения/установки не нужны */
-    if (S.isLinux) {
-      document.querySelectorAll('[data-act="tgConnect"],[data-act="installTg"],[data-toggle-svc="t"]')
-        .forEach(el => {
-          el.disabled = true;
-          el.title = 'TG WS Proxy доступен только в Windows';
-          el.style.opacity = '.45';
-        });
-      const tChip = $('#tChip');
-      if (tChip) { tChip.textContent = 'только Windows'; tChip.className = 'chip'; }
-      const mute = (sel, txt) => { const el = $(sel); if (el) el.textContent = txt; };
-      mute('#tgLink', 'недоступно в Linux');
-      mute('#sdTt', 'только Windows');
-    }
     if (!info.admin) showAdminBanner();
     else { const el = $('#adminBanner'); if (el) el.hidden = true; }
   }

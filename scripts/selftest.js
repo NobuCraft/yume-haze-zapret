@@ -400,10 +400,14 @@ async function atest(name, fn) {
   test('версия Zapret берётся из последнего релиза GitHub, а не зашита', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src', 'zapret.js'), 'utf8');
     const upd = fs.readFileSync(path.join(ROOT, 'src', 'updates.js'), 'utf8');
+    const vers = fs.readFileSync(path.join(ROOT, 'src', 'zapret-versions.js'), 'utf8');
     assert.ok(/async function latestRelease/.test(src), 'нет latestRelease');
-    assert.ok(/api\.github\.com\/repos\/Flowseal\/zapret-discord-youtube\/releases/.test(src), 'нет запроса релизов Flowseal');
-    assert.ok(/const rel = await latestRelease\(\)/.test(src), 'install() не получает последний релиз');
+    assert.ok(/api\.github\.com\/repos\/\$\{REPO\}\/releases/.test(vers) && /Flowseal\/zapret-discord-youtube/.test(vers), 'нет запроса релизов Flowseal');
+    assert.ok(/versions\.latestStable/.test(src), 'latestRelease не спрашивает список версий');
     assert.ok(/const version = rel\.version/.test(src), 'install() не использует версию релиза');
+    // выбор конкретной версии пользователем
+    assert.ok(/async function setChannel/.test(src) && /async function availableVersions/.test(src), 'нет выбора версии');
+    assert.ok(/versions\.info\(wantVersion/.test(src), 'install() не принимает версию');
     assert.ok(!/downloadWithMirrors\(ZIP_URL/.test(src), 'осталась зашитая ссылка ZIP_URL');
     assert.ok(/zapret\.latestRelease/.test(upd), 'updates.js не спрашивает последний релиз');
   });
