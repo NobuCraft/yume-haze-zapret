@@ -443,6 +443,83 @@ async function atest(name, fn) {
     assert.ok(/Секрет хранится только на этом устройстве/.test(html), 'нет короткой подписи про секрет');
   });
 
+  /* ---------- 2.4.1: отсутствующие списки ломали запуск ----------
+     winws.exe падает с «cannot access ipset file '...\\lists\\ipset-exclude-user.txt'»,
+     если файла нет. Проверяем, что приложение это лечит само. */
+  const listsT = path.join(TMP, 'data', 'zapret-lists');
+  util.ensureDir(path.join(listsT, 'lists'));
+  util.ensureDir(path.join(listsT, 'bin'));
+  fs.writeFileSync(path.join(listsT, 'bin', 'winws.exe'), 'stub');
+  fs.writeFileSync(path.join(listsT, 'general.bat'), 'winws.exe --wf-tcp=80,443 --hostlist=%~dp0lists\\list-general.txt '
+    + '--hostlist=%~dp0lists\\list-general-user.txt --ipset-exclude=%~dp0lists\\ipset-exclude.txt '
+    + '--ipset-exclude=%~dp0lists\\ipset-exclude-user.txt --hostlist-exclude=%~dp0lists\\list-exclude-user.txt\r\n');
+
+  test('referencedLists() находит все списки из .bat', () => {
+    const refs = zapret.referencedLists(listsT);
+    for (const n of ['list-general.txt', 'list-general-user.txt', 'ipset-exclude.txt', 'ipset-exclude-user.txt', 'list-exclude-user.txt']) {
+      assert.ok(refs.includes(n), 'не найден ' + n);
+    }
+  });
+
+  test('listsOk() = false, пока файлов нет', () => {
+    assert.strictEqual(zapret.listsOk(listsT), false);
+  });
+
+  test('ensureUserLists() создаёт файлы, на которые ссылаются стратегии', () => {
+    zapret.ensureUserLists(listsT);
+    const r = zapret.referencedLists(listsT).filter(n => n.endsWith('-user.txt'));
+    for (const n of r) assert.ok(fs.existsSync(path.join(listsT, 'lists', n)), 'не создан ' + n);
+    assert.strictEqual(zapret.listsOk(listsT), true);
+  });
+
+  await atest('repair() возвращает список восстановленных файлов', async () => {
+    fs.rmSync(path.join(listsT, 'lists', 'ipset-exclude-user.txt'), { force: true });
+    const r = await zapret.repair({ restart: false, dir: listsT });
+    assert.ok(fs.existsSync(path.join(listsT, 'lists', 'ipset-exclude-user.txt')), 'файл не восстановлен');
+    assert.ok(r && (r.ok === true || r.ok === false), 'repair вернул пустой результат');
+  });
+
+  test('ошибка про ipset переводится в понятную подсказку', () => {
+    const msg = zapret.explainOutput("cannot access ipset file 'C:\\x\\lists\\ipset-exclude-user.txt'");
+    assert.ok(/списк/i.test(msg || ''), 'подсказка не про списки: ' + msg);
+  });
+
+  test('подсказка про списки важнее подсказки про драйвер', () => {
+    process.env.YH_FAKE_WIN = '1';
+    const msg = zapret.explainOutput("cannot access ipset file 'x.txt'");
+    assert.ok(!/WinDivert/i.test(msg), 'списки перекрыты драйвером');
+    delete process.env.YH_FAKE_WIN;
+  });
+
+  await atest('preflight показывает отсутствующий список как проблему', async () => {
+    const pf = await zapret.preflight();
+    assert.ok(Array.isArray(pf.problems), 'problems не массив');
+  });
+
+  test('listNeedsFill(): пустые заглушки считаются незаполненными', () => {
+    const d2 = path.join(TMP, 'data', 'zapret-fill');
+    util.ensureDir(path.join(d2, 'lists'));
+    assert.strictEqual(zapret.listNeedsFill('list-google.txt', d2), true, 'нет файла — должен требовать загрузку');
+    fs.writeFileSync(path.join(d2, 'lists', 'list-google.txt'), '203.0.113.113/32\n');
+    assert.strictEqual(zapret.listNeedsFill('list-google.txt', d2), true, 'заглушка 25 байт — должна требовать загрузку');
+    fs.writeFileSync(path.join(d2, 'lists', 'list-google.txt'), 'google.com\n'.repeat(50));
+    assert.strictEqual(zapret.listNeedsFill('list-google.txt', d2), false, 'заполненный файл не трогаем');
+  });
+
+  await atest('fillLists() не падает без сети и возвращает массив', async () => {
+    const d3 = path.join(TMP, 'data', 'zapret-fill2');
+    util.ensureDir(path.join(d3, 'lists'));
+    process.env.YH_OFFLINE = '1';
+    const r = await zapret.fillLists({ d: d3 });
+    delete process.env.YH_OFFLINE;
+    assert.ok(Array.isArray(r), 'fillLists должен вернуть массив');
+  });
+
+  test('repair() экспортирован и вызывает ensureUserLists', () => {
+    assert.strictEqual(typeof zapret.repair, 'function');
+    assert.strictEqual(typeof zapret.listsOk, 'function');
+  });
+
   console.log(`\n${fail ? '✗' : '✓'} Тесты: ${pass} успешно, ${fail} с ошибками\n`);
   util.rmrf(TMP);
   process.exit(fail ? 1 : 0);

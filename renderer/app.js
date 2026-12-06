@@ -407,7 +407,19 @@ async function renderDriver() {
   const pfr = await api.zapret.preflight();
   const pf = pfr && (pfr.problems ? pfr : pfr.preflight) || null;
   const lr = await api.zapret.lastRun();
-  if (pf && pf.ok) {
+  /* Списки проверяем отдельной строкой: их отсутствие — частая причина падения
+     winws.exe с «cannot access ipset file», и лечится кнопкой «Починить списки». */
+  if (pf && Array.isArray(pf.missingLists)) {
+    const miss = pf.missingLists;
+    rows.push({
+      ok: miss.length === 0, warnOnly: false,
+      label: 'Списки доменов и IPset',
+      detail: miss.length
+        ? `Нет файлов: ${miss.join(', ')} — winws.exe упадёт. Нажмите «Починить списки».`
+        : 'Все файлы из стратегий на месте'
+    });
+  }
+  if (pf) {
     rows.push({
       ok: pf.ok ? true : false, label: 'Проверка перед запуском',
       detail: pf.problems.length ? pf.problems.join(' ') : 'Драйвер, права и отсутствие конфликтов — в порядке',
@@ -438,6 +450,7 @@ async function renderDriver() {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn primary" data-act="drvFix" title="Удаляет старую службу WinDivert (ошибка 123) и сразу запускает стратегию">Убрать службу и перезапустить</button>
       <button class="btn" data-act="drvSvc" title="Запустить Zapret штатной службой Windows, без ручной установки драйвера">Через службу Windows</button>
+      <button class="btn" data-act="lstFix" title="Создаёт отсутствующие файлы списков в zapret\lists и перезапускает стратегию">Починить списки</button>
     </div>`;
 }
 
@@ -492,6 +505,18 @@ async function doAction(name, btn) {
         toast('Запуск не удался', (res.error || '') + ' Попробуйте «Через службу Windows».', 'err', 14000);
       }
       await loadState();
+      await renderDriver();
+      break;
+    }
+    case 'lstFix': {
+      const r = await withBtn(btn, () => api.zapret.repair());
+      const res = r && (r.repair || r);
+      if (res && res.ok) {
+        const done = (res.repaired && res.repaired.length) ? res.repaired.join(', ') : 'не хватало файлов не найдено';
+        toast('Списки в порядке', res.repaired && res.repaired.length ? 'Созданы: ' + done : 'Все файлы списков на месте', 'ok', 8000);
+      } else {
+        toast('Не удалось починить', (res && res.error) || 'Проверьте, установлен ли Zapret', 'err', 10000);
+      }
       await renderDriver();
       break;
     }
@@ -1306,6 +1331,7 @@ function renderUpdates(info) {
       <div class="btns">
         <button class="btn sm ghost" data-act="drvCheck">Проверить</button>
         <button class="btn sm" data-act="drvFix" title="Удалить мешающую службу WinDivert и перезапустить Zapret">Починить</button>
+        <button class="btn sm ghost" data-act="lstFix" title="Создать отсутствующие файлы списков (ошибка cannot access ipset file)">Списки</button>
       </div>
     </div>`;
 

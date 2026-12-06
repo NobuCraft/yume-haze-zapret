@@ -64,6 +64,7 @@ contextBridge.exposeInMainWorld('api', {
     removeService: () => call('zapret:removeService'),
     clearDiscord: () => call('zapret:clearDiscord'),
     preflight: () => call('zapret:preflight'),
+    repair: () => call('zapret:repair'),
     lastRun: () => call('zapret:lastRun'),
     revealBat: file => call('zapret:revealBat', file),
     driver: () => call('zapret:driver'),

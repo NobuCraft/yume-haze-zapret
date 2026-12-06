@@ -461,6 +461,7 @@ function registerIpc() {
   ipcMain.handle('zapret:removeService', wrap(async () => { const r = await zapret.removeService(); pushState(); return ok(r); }));
   ipcMain.handle('zapret:clearDiscord', wrap(async () => { const r = await zapret.clearDiscordCache(); return ok(r); }));
   ipcMain.handle('zapret:preflight', wrap(async () => ok(await zapret.preflight())));
+  ipcMain.handle('zapret:repair', wrap(async () => { const r = await zapret.repair({ restart: true }); pushState(); return ok(r); }));
   ipcMain.handle('zapret:lastRun', wrap(async () => ok({ run: zapret.lastRunInfo() })));
   ipcMain.handle('zapret:revealBat', wrap(async (file) => {
     const p = zapret.batPath(file || config.get().zapret.strategy);
@@ -788,6 +789,17 @@ app.whenReady().then(async () => {
       else send('logBatch', batch);
     }, 200);
   });
+
+  /* Лечим неполную папку Zapret до первого запуска: после обновления/смены версии
+     в zapret\lists может не хватать файла, и winws.exe падает с «cannot access ipset file». */
+  try {
+    if (zapret.valid()) {
+      const rep = await zapret.repair();
+      if (rep && rep.ok && rep.repaired && rep.repaired.length) {
+        notify('Файлы Zapret восстановлены', 'Воссозданы отсутствующие списки: ' + rep.repaired.join(', '));
+      }
+    }
+  } catch (e) { log.warn('APP', 'Проверка файлов Zapret: ' + e.message); }
 
   createWindow();
   buildTray();

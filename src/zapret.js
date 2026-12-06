@@ -191,6 +191,11 @@ async function install({ onProgress, version: wantVersion } = {}) {
   if (onProgress) onProgress({ stage: 'done', pct: 100, text: `Zapret ${version} установлен` });
   log.ok('ZAPRET', `Zapret ${version} установлен в ${target}`);
   try { syncUserLists(); } catch (e) { log.warn('ZAPRET', 'списки: ' + e.message); }
+  try {
+    if (onProgress) onProgress({ stage: 'lists', pct: 96, text: 'Загрузка списков доменов и IPset' });
+    const filled = await fillLists({ d: target });
+    if (filled.length) log.ok('ZAPRET', 'Списки догружены: ' + filled.join(', '));
+  } catch (e) { log.warn('ZAPRET', 'догрузка списков: ' + e.message); }
   invalidateHeavy();
   return { ok: true, dir: target, version };
 }
@@ -238,22 +243,115 @@ function disableSelfUpdate(d = dir()) {
   } catch (_) {}
 }
 
+/* Все .txt из lists/, на которые ссылается хотя бы один .bat стратегии */
+let listRefsCache = null;
+function referencedLists(d = dir()) {
+  if (listRefsCache && listRefsCache.dir === d) return listRefsCache.names;
+  const names = new Set();
+  let files = [];
+  try {
+    files = fs.readdirSync(d).filter(n => /\.bat$/i.test(n) && !/^service\.bat$/i.test(n));
+  } catch (_) { return [...Object.keys(FALLBACK_LISTS)]; }
+  for (const f of files) {
+    let txt = '';
+    try { txt = fs.readFileSync(path.join(d, f), 'utf8'); } catch (_) { continue; }
+    for (const m of txt.matchAll(/(?:^|[\\\s"=])(lists[\\/][^"\s^]+\.txt)/gi)) {
+      names.add(m[1].split(/[\\/]/).pop());
+    }
+  }
+  if (!names.size) for (const n of Object.keys(FALLBACK_LISTS)) names.add(n);
+  listRefsCache = { dir: d, names: [...names] };
+  return listRefsCache.names;
+}
+function invalidateListRefs() { listRefsCache = null; }
+
+/* Пустые шаблоны: winws.exe падает с «cannot access ipset file», если файла нет,
+   поэтому каждый отсутствующий список создаём с валидной записью. */
+const FALLBACK_LISTS = {
+  'list-general-user.txt': '# Свои сайты — по одному домену на строку\n',
+  'list-exclude-user.txt': '# Исключения — обход к этим доменам не применяется\n',
+  'ipset-exclude-user.txt': '203.0.113.113/32\n',
+  'ipset-exclude.txt': '# IP, которые исключены из обхода\n203.0.113.113/32\n',
+  'ipset-all.txt': '',
+  'list-general.txt': '',
+  'list-exclude.txt': '',
+  'list-google.txt': ''
+};
+
+/* Догружаем официальные списки Flowseal вместо пустых шаблонов.
+   В архиве Zapret list-google.txt и ipset-all.txt почти пустые (заглушка
+   203.0.113.113/32), а стратегии на них ссылаются — без этого обход работает
+   только по list-general. Раньше приложение создавало пустышки и на этом
+   останавливалось. */
+const LISTS_RAW = 'https://raw.githubusercontent.com/Flowseal/zapret-discord-youtube/main/lists/';
+const LISTS_FETCH = {
+  'list-google.txt': { min: 50, url: LISTS_RAW + 'list-google.txt' },
+  /* В репозитории lists\ipset-all.txt — заглушка в 17 байт; настоящий список
+     сервис берёт из .service\ipset-service.txt (543 КБ). */
+  'ipset-all.txt': { min: 1000, backup: true, url: IPSET_URL }
+};
+
+function listNeedsFill(name, d = dir()) {
+  const f = path.join(lists(d), name);
+  let st;
+  try { st = fs.statSync(f); } catch (_) { const min = (LISTS_FETCH[name] || {}).min || 1; return true; }
+  const min = (LISTS_FETCH[name] || {}).min || 1;
+  return st.size < min;
+}
+
+async function fillLists({ d = dir(), force = false } = {}) {
+  const filled = [];
+  for (const [name, opt] of Object.entries(LISTS_FETCH)) {
+    if (!force && !listNeedsFill(name, d)) continue;
+    try {
+      const buf = await httpGet(opt.url || (LISTS_RAW + name), { timeout: 60000 });
+      const text = buf.toString('utf8');
+      if (text.length < (opt.min || 1)) throw new Error('получено мало данных');
+      const f = path.join(lists(d), name);
+      ensureDir(path.dirname(f));
+      if (fs.existsSync(f) && fs.statSync(f).size > text.length) continue; // не ухудшаем
+      fs.writeFileSync(f, text, 'utf8');
+      if (opt.backup) { try { fs.copyFileSync(f, f + '.backup'); } catch (_) {} }
+      filled.push(name);
+      log.info('ZAPRET', `Список ${name} получен с GitHub (${text.split(/\r?\n/).filter(l => l.trim() && !l.startsWith('#')).length} записей)`);
+    } catch (e) {
+      log.warn('ZAPRET', `Список ${name} не скачался: ${e.message} — остаётся локальная копия`);
+    }
+  }
+  return filled;
+}
+
+/* Разложены ли файлы, без которых winws.exe гарантированно упадёт */
+function listsOk(d = dir()) {
+  const L = lists(d);
+  for (const n of referencedLists(d)) {
+    let st;
+    try { st = fs.statSync(path.join(L, n)); } catch (_) { return false; }
+    if (!st.isFile()) return false;
+  }
+  return true;
+}
+
 function ensureUserLists(d = dir()) {
+  invalidateListRefs();
   const L = lists(d);
   ensureDir(L);
   const seeds = {
-    'list-general-user.txt': '# Свои сайты — по одному домену на строку\n',
-    'list-exclude-user.txt': '# Исключения — обход к этим доменам не применяется\n',
-    'ipset-exclude-user.txt': '203.0.113.113/32\n'
+    'list-general-user.txt': FALLBACK_LISTS['list-general-user.txt'],
+    'list-exclude-user.txt': FALLBACK_LISTS['list-exclude-user.txt'],
+    'ipset-exclude-user.txt': FALLBACK_LISTS['ipset-exclude-user.txt']
   };
-  // файлы из архива обязательны: winws.exe падает, если какого-то списка нет
+  // обязательные файлы: из архива + всё, на что ссылаются стратегии этой версии
   const required = {
-    'ipset-exclude.txt': '# IP, которые исключены из обхода\n203.0.113.113/32\n',
+    'ipset-exclude.txt': FALLBACK_LISTS['ipset-exclude.txt'],
     'ipset-all.txt': '',
     'list-general.txt': '',
     'list-exclude.txt': '',
     'list-google.txt': ''
   };
+  const missingRefs = [];
+  for (const name of referencedLists(d)) if (!(name in required) && !(name in seeds)) missingRefs.push(name);
+  for (const name of missingRefs) required[name] = /^ipset/i.test(name) ? '203.0.113.113/32\n' : '';
   for (const [name, body] of Object.entries({ ...required, ...seeds })) {
     const f = path.join(L, name);
     if (!fs.existsSync(f)) {
@@ -261,9 +359,30 @@ function ensureUserLists(d = dir()) {
       log.warn('ZAPRET', `Не хватало списка ${name} — создан пустой шаблон`);
     }
   }
-  const missing = Object.keys(required).filter(n => fs.statSync(path.join(L, n)).size === 0);
+  const missing = Object.keys(required).filter(n => {
+    try { return fs.statSync(path.join(L, n)).size === 0; } catch (_) { return true; }
+  });
   if (missing.length) log.warn('ZAPRET', 'Пустые списки доменов: ' + missing.join(', ') + ' — обход будет работать по IPset');
-  return { dir: L, missing };
+  return { dir: L, missing, repaired: missingRefs };
+}
+
+/* Лечение без переустановки: дописать недостающие списки и, если winws уже падал,
+   перезапустить стратегию. Вызывается при старте приложения, при запуске и из интерфейса. */
+async function repair({ restart: doRestart = false, dir: useDir = null } = {}) {
+  const d = useDir || dir();
+  if (!fs.existsSync(d)) return { ok: false, error: 'Zapret не установлен' };
+  const before = listsOk(d);
+  const r = ensureUserLists(d);
+  let filled = [];
+  try { filled = await fillLists({ d }); } catch (e) { log.warn('ZAPRET', 'догрузка списков: ' + e.message); }
+  const after = listsOk(d);
+  if (!before && after) log.ok('ZAPRET', 'Отсутствующие списки восстановлены — winws.exe снова может запуститься');
+  let restarted = false;
+  if (doRestart && after) {
+    const running = (await winwsPids()).length > 0;
+    if (running) { await restart(); restarted = true; }
+  }
+  return { ok: after, repaired: r.repaired, filled, listsDir: r.dir, missing: r.missing, restarted, before, after };
 }
 
 
@@ -483,6 +602,8 @@ function stopQuiet() {
 let lastRun = null;   // { code, output, at, strategy }
 
 const ERR_MAP = [
+  [/cannot access ipset file|cannot access hostlist file|failed to register ipset|failed to register hostlist/i,
+    'Не хватило файла списка в папке zapret\\lists — winws.exe из-за этого не стартует. Нажмите «Починить списки» на вкладке «Драйвер» (или переустановите Zapret в «Обновлениях»).'],
   [/windivert.*(не найден|not found|failed to open|error opening)/i, 'WinDivert не загрузился: драйвер недоступен или занят другой программой.'],
   [/access is denied|отказано в доступе|requires? administrat/i, 'Отказано в доступе — нужны права администратора.'],
   [/the system cannot find the file/i, 'Не найден файл из командной строки стратегии (bin\*.bin) — переустановите Zapret.'],
@@ -514,7 +635,7 @@ function explainOutput(text) {
 }
 
 function driverMissingHint(state) {
-  if (state === 'not-installed') return 'Службы драйвера нет — это нормально: драйвер загружает сам winws.exe из папки Zapret. Если запуск всё равно не удался, проверьте файлы Zapret в «Обновлениях».';
+  if (state === 'not-installed') return 'Службы драйвера WinDivert нет. Это нормально: драйвер загружает сам winws.exe из папки Zapret. Проверьте файлы Zapret в «Обновлениях» и списки (кнопка «Починить списки»).';
   if (state === 'STOPPED') return 'В системе осталась служба WinDivert, которая не запускается — нажмите «Убрать службу и перезапустить» на вкладке «Драйвер».';
   return null;
 }
@@ -711,11 +832,21 @@ async function preflight() {
   const hasOld = fs.existsSync(path.join(d0, 'bin', WINWS)) && fs.existsSync(path.join(d0, 'bin', WINWS2));
   if (hasOld) problems.push('В папке Zapret лежат оба движка (winws.exe и winws2.exe) — переустановите версию в «Обновлениях», чтобы убрать лишние файлы.');
   if (info.engine === WINWS2 && !fs.existsSync(path.join(d0, 'lua'))) problems.push('Для версии 2.x не хватает папки lua — переустановите Zapret.');
+  /* Отсутствующий список — фатально для winws.exe, поэтому это не «warn», а проблема */
+  const L = lists(d0);
+  const missingLists = referencedLists(d0).filter(n => {
+    try { return !fs.statSync(path.join(L, n)).isFile(); } catch (_) { return true; }
+  });
+  info.missingLists = missingLists;
+  if (missingLists.length) {
+    problems.push(`В zapret\\lists нет файлов: ${missingLists.join(', ')} — winws.exe упадёт с «cannot access ipset file». Нажмите «Починить списки».`);
+  }
+
   info.driver = await serviceState('WinDivert');
   info.admin = await isAdmin();
 
   if (info.driver === 'not-installed') {
-    problems.push('Служба драйвера WinDivert не создана (обычно это нормально — драйвер грузит сам winws.exe).');
+    info.driverNote = 'Служба драйвера WinDivert не создана — это нормально: драйвер загружает сам winws.exe.';
   } else if (info.driver === 'STOPPED') {
     problems.push('Служба WinDivert установлена, но не запущена.');
   }
@@ -786,6 +917,15 @@ async function start({ force = false } = {}) {
     }
   } catch (e) { log.tech('ZAPRET', 'проверка службы драйвера: ' + e.message); }
 
+  /* Списки проверяем ДО запуска: winws.exe падает с «cannot access ipset file»,
+     если в zapret\lists нет файла, на который ссылается стратегия. */
+  if (!listsOk()) {
+    try {
+      const rep = await repair();
+      if (rep.ok) log.info('ZAPRET', 'Недостающие списки восстановлены перед запуском');
+    } catch (e) { log.warn('ZAPRET', 'списки: ' + e.message); }
+  }
+
   log.info('ZAPRET', `Запуск стратегии ${file}`);
 
   let run = await spawnWinws(file, { wait: 9000 });
@@ -820,13 +960,18 @@ async function start({ force = false } = {}) {
 
   if (!run.ok) {
     const drv = await serviceState('WinDivert');
-    const hint = explainOutput(run.output) || driverMissingHint(drv) || explainExit(run.code);
+    /* Приоритет: реальная ошибка из вывода winws.exe → затем код выхода → только потом
+       «нет службы драйвера». Раньше подсказка про драйвер перебивала настоящую причину. */
+    const outHint = explainOutput(run.output);
+    const codeHint = explainExit(run.code);
+    const drvHint = driverMissingHint(drv);
+    const hint = outHint || codeHint || drvHint;
     const human = hint ||
       (run.code !== null ? `winws.exe завершился с кодом ${run.code}` : 'winws.exe не появился за 9 секунд');
     log.error('ZAPRET', human);
     if (run.output) log.tech('ZAPRET', 'ответ winws.exe: ' + run.output.slice(0, 300));
     const drvInfo = { service: drv };
-    const blocked = driverBlockedReason(drvInfo);
+    const blocked = !outHint && !codeHint ? driverBlockedReason(drvInfo) : null;
     if (blocked) log.warn('ZAPRET', 'Драйвер недоступен: ' + blocked + ' Можно попробовать режим службы (кнопка «Через службу Windows»).');
     return {
       ok: false,
@@ -835,6 +980,7 @@ async function start({ force = false } = {}) {
       output: run.output.slice(0, 1200),
       driver: drv,
       offerService: !!blocked,
+      offerRepair: /списк/i.test(human),
       error: human
     };
   }
@@ -1298,6 +1444,16 @@ async function diagnostics() {
       'Без lua\\*.lua движок winws2.exe не запустится — переустановите версию.');
   }
 
+  if (valid(d)) {
+    const L = lists(d);
+    const gone = referencedLists(d).filter(n => {
+      try { return !fs.statSync(path.join(L, n)).isFile(); } catch (_) { return true; }
+    });
+    push('Списки доменов и IPset', gone.length ? 'bad' : 'ok',
+      gone.length ? `Нет файлов: ${gone.join(', ')}` : `Все файлы на месте (${L})`,
+      'Нажмите «Починить списки» — файлы будут созданы, и winws.exe перестанет падать с «cannot access ipset file».');
+  }
+
   const pids = await winwsPids();
   push(`Процесс ${exe}`, pids.length ? 'ok' : 'warn',
     pids.length ? `Работает (PID ${pids.join(', ')})` : 'Не запущен',
@@ -1452,7 +1608,7 @@ module.exports = {
   applyGameFilterFile, readGameFilter, ipsetState, applyIpsetMode, updateIpset, updateHosts,
   readList, writeList, listInfo, LIST_FILES, installService, removeService,
   clearDiscordCache, diagnostics, toggleCheckUpdates, detectExisting, validateRanges,
-  parseBatArgs, syncUserLists, waitForPids, ensureUserLists, copyDir,
+  parseBatArgs, syncUserLists, waitForPids, ensureUserLists, copyDir, repair, listsOk, referencedLists, invalidateListRefs, fillLists, listNeedsFill,
   driverState, driverCheck, removeDriver, driverDiagnostics, driverErrorHint, driverFile, checkSignature,
   spawnWinws, startAsService, removeConflictingDriver, driverServiceInfo, verifyDriverLoads, driverBlockedReason, preflight, explainOutput, explainExit, decodeConsole, driverMissingHint, lastRunInfo, tokenizeArgs
 };
