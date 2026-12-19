@@ -1,0 +1,117 @@
+name: Upload release asset
+
+# Ручная загрузка ассетов в релиз (используется, когда рабочая среда не имеет
+# доступа к uploads.github.com). Запуск: Actions → Upload release asset → Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Тег релиза (черновик должен уже существовать)'
+        required: true
+        type: string
+        default: 'v2.4.2'
+      url:
+        description: 'HTTPS-ссылка на файл (белый список: tmpfiles.org, onlyfiles.com)'
+        required: false
+        type: string
+        default: ''
+      asset_name:
+        description: 'Имя файла в релизе (нужно вместе с url)'
+        required: false
+        type: string
+        default: ''
+      upload_src:
+        description: 'Собрать и загрузить исходники (…-src.zip)'
+        required: false
+        type: boolean
+        default: true
+      make_latest_yml:
+        description: 'Сгенерировать latest.yml для скачанного файла'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверка ссылки
+        if: inputs.url != ''
+        env:
+          URL: ${{ inputs.url }}
+        run: |
+          case "$URL" in
+            https://tmpfiles.org/*|https://onlyfiles.com/*) echo "ссылка принята" ;;
+            *) echo "хост не в белом списке: $URL"; exit 1 ;;
+          esac
+
+      - name: Скачивание файла
+        if: inputs.url != ''
+        env:
+          URL: ${{ inputs.url }}
+          NAME: ${{ inputs.asset_name }}
+        run: |
+          [ -n "$NAME" ] || { echo "не задано asset_name"; exit 1; }
+          curl -sSL --fail --max-time 900 -o "$NAME" "$URL"
+          ls -la "$NAME"
+          head -c 2 "$NAME" | grep -q MZ || { echo "файл не похож на exe (нет сигнатуры MZ)"; exit 1; }
+          SIZE=$(stat -c%s "$NAME")
+          [ "$SIZE" -gt 70000000 ] || { echo "файл подозрительно мал: $SIZE байт"; exit 1; }
+
+      - name: Сборка исходников (src.zip)
+        if: inputs.upload_src
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          git archive --format=zip -o "yume-haze-zapret-$VER-src.zip" HEAD
+          ls -la "yume-haze-zapret-$VER-src.zip"
+
+      - name: Генерация latest.yml
+        if: inputs.make_latest_yml
+        env:
+          NAME: ${{ inputs.asset_name }}
+        run: |
+          node -e '
+            const fs = require("fs"), crypto = require("crypto");
+            const name = process.env.NAME;
+            const buf = fs.readFileSync(name);
+            const sha = crypto.createHash("sha512").update(buf).digest("base64");
+            const ver = require("./package.json").version;
+            const date = new Date().toISOString().replace(/\.\d{3}Z$/, ".000Z");
+            fs.writeFileSync("latest.yml",
+              "version: " + ver + "\n" +
+              "files:\n" +
+              "  - url: " + name + "\n" +
+              "    sha512: " + sha + "\n" +
+              "    size: " + buf.length + "\n" +
+              "path: " + name + "\n" +
+              "releaseDate: '" + date + "'\n");
+            console.log(fs.readFileSync("latest.yml", "utf8"));
+          '
+
+      - name: Загрузка в релиз
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          REL_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          [ -n "$REL_ID" ] || { echo "релиз $TAG не найден"; exit 1; }
+          for f in yume-haze-zapret-*.zip *.exe latest.yml; do
+            [ -f "$f" ] || continue
+            echo "загружаю $f …"
+            OLD=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets" \
+              --jq ".[] | select(.name==\"$f\") | .id")
+            [ -n "$OLD" ] && gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD"
+            curl -sS --fail -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?name=$f" \
+              --data-binary @"$f" > /dev/null || exit 1
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID" \
+            --jq '{tag: .tag_name, draft: .draft, assets: [.assets[].name]}'
