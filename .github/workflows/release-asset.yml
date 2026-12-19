@@ -64,7 +64,7 @@ jobs:
             *)
               # tmpfiles обновляет ссылку скачивания при каждом показе страницы
               PAGE=$(curl -sSL -A "$UA" --retry 3 --max-time 120 "$TARGET" || true)
-              DL=$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles\.org/dl/[^")< ]+' | head -1)
+              DL=$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles\.org/dl/[^")< ]+' | head -1 || true)
               [ -n "$DL" ] || { echo "::error::на странице не найдена ссылка скачивания: $TARGET"; exit 1; }
               TARGET="$DL"
               ;;
@@ -120,19 +120,27 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           REL_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
-          [ -n "$REL_ID" ] || { echo "релиз $TAG не найден"; exit 1; }
+            --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1 || true)
+          if [ -z "$REL_ID" ]; then echo "::error::релиз $TAG не найден"; exit 1; fi
           for f in yume-haze-zapret-*.zip *.exe latest.yml; do
             [ -f "$f" ] || continue
             echo "загружаю $f …"
             OLD=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets" \
-              --jq ".[] | select(.name==\"$f\") | .id")
-            [ -n "$OLD" ] && gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD"
-            curl -sS --fail -X POST \
+              --jq ".[] | select(.name==\"$f\") | .id" || true)
+            if [ -n "$OLD" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD" || true
+            fi
+            RESP=$(curl -sS -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Content-Type: application/octet-stream" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?name=$f" \
-              --data-binary @"$f" > /dev/null || exit 1
+              --data-binary @"$f" -w '\n%{http_code}' 2>&1) || true
+            CODE=$(printf '%s' "$RESP" | tail -1)
+            if [ "$CODE" != "201" ]; then
+              echo "::error::загрузка $f: HTTP $CODE — $(printf '%s' "$RESP" | head -c 600)"
+              exit 1
+            fi
+            echo "ok: $f"
           done
           gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID" \
             --jq '{tag: .tag_name, draft: .draft, assets: [.assets[].name]}'
