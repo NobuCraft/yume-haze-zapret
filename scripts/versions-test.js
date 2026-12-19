@@ -157,6 +157,32 @@ t('preflight предупреждает о смешанной папке', async
   fs.rmSync(path.join(d, 'bin', 'winws2.exe'), { force: true });
 });
 
+/* ---------- 2.4.2: смена стратегий в Zapret 2.0.x ----------
+   Раньше setStrategy() сверяла выбранный файл только с мета-таблицей STRATEGIES
+   от 1.10.4: интерфейс показывал стратегии 2.0.0, но выбор многих из них
+   отвергался как «Неизвестная стратегия». Проверяем по .bat-файлам
+   реально установленной версии. */
+t('выбор стратегии 2.0.x, отсутствующей в таблице 1.10.4', async () => {
+  await zap.setChannel('2.0.0');
+  eq(zap.engineName(), 'winws2.exe');
+  const { STRATEGIES } = require(path.join(ROOT, 'src', 'assets', 'strategies'));
+  const files = zap.listStrategies();
+  ok(files.length >= 20, 'стратегий мало: ' + files.length);
+  const foreign = files.find(f => !STRATEGIES.some(s => s.file === f));
+  ok(foreign, 'все стратегии 2.0.0 совпали с таблицей 1.10.4 — проверять нечего');
+  const r = await zap.setStrategy(foreign);
+  ok(r.ok, JSON.stringify(r));
+  eq(config.get().zapret.strategy, foreign, 'выбранная стратегия не сохранена');
+  /* путь вместо имени файла: проверка не отвергает его, в конфиг попадает имя файла */
+  const r2 = await zap.setStrategy(path.join(UD, 'zapret', 'general.bat'));
+  ok(r2.ok, JSON.stringify(r2));
+  eq(config.get().zapret.strategy, 'general.bat');
+  /* неизвестное имя по-прежнему отвергается */
+  let threw = null;
+  try { await zap.setStrategy('no-such-strategy.bat'); } catch (e) { threw = e; }
+  ok(threw && /Неизвестная стратегия/.test(threw.message), 'неизвестная стратегия должна отвергаться');
+});
+
 run().then(() => {
   console.log(`\n${fail === 0 ? '✓' : '✗'} Тесты версий: ${pass} успешно, ${fail} с ошибками`);
   if (fail) { failures.forEach(f => console.log('  ! ' + f)); process.exit(1); }

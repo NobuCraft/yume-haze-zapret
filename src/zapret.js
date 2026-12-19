@@ -839,14 +839,14 @@ async function preflight() {
   });
   info.missingLists = missingLists;
   if (missingLists.length) {
-    problems.push(`В zapret\\lists нет файлов: ${missingLists.join(', ')} — winws.exe упадёт с «cannot access ipset file». Нажмите «Починить списки».`);
+    problems.push(`В zapret\\lists нет файлов: ${missingLists.join(', ')} — ${info.engine} упадёт с «cannot access ipset file». Нажмите «Починить списки».`);
   }
 
   info.driver = await serviceState('WinDivert');
   info.admin = await isAdmin();
 
   if (info.driver === 'not-installed') {
-    info.driverNote = 'Служба драйвера WinDivert не создана — это нормально: драйвер загружает сам winws.exe.';
+    info.driverNote = `Служба драйвера WinDivert не создана — это нормально: драйвер загружает сам ${info.engine}.`;
   } else if (info.driver === 'STOPPED') {
     problems.push('Служба WinDivert установлена, но не запущена.');
   }
@@ -1300,11 +1300,12 @@ async function driverCheck() {
   };
 }
 
-/* Проверка загрузки драйвера: запускаем winws.exe с аргументами текущей стратегии
-   и смотрим, живёт ли процесс. Если живёт — драйвер открылся (его создал сам winws.exe). */
+/* Проверка загрузки драйвера: запускаем движок текущей установки (winws.exe 1.x
+   или winws2.exe 2.x) с аргументами текущей стратегии и смотрим, живёт ли процесс.
+   Если живёт — драйвер открылся (его создал сам движок). */
 async function verifyDriverLoads(file) {
-  const exe = path.join(dir(), 'bin', 'winws.exe');
-  if (!fs.existsSync(exe)) return { ok: false, output: 'winws.exe не найден — переустановите Zapret', code: null };
+  const exe = enginePath();
+  if (!fs.existsSync(exe)) return { ok: false, output: `${engineName()} не найден — переустановите Zapret`, code: null };
   const strat = file || config.get().zapret.strategy || 'general.bat';
   let argv;
   try {
@@ -1451,7 +1452,7 @@ async function diagnostics() {
     });
     push('Списки доменов и IPset', gone.length ? 'bad' : 'ok',
       gone.length ? `Нет файлов: ${gone.join(', ')}` : `Все файлы на месте (${L})`,
-      'Нажмите «Починить списки» — файлы будут созданы, и winws.exe перестанет падать с «cannot access ipset file».');
+      `Нажмите «Починить списки» — файлы будут созданы, и ${exe} перестанет падать с «cannot access ipset file».`);
   }
 
   const pids = await winwsPids();
@@ -1469,13 +1470,13 @@ async function diagnostics() {
   const dllOk = fs.existsSync(path.join(d, 'bin', 'WinDivert.dll'));
   const wdText = wd === 'RUNNING' ? 'Служба запущена'
     : wd === 'STOPPED' ? 'Служба установлена, но не запущена'
-    : wd === 'not-installed' ? 'Служба не установлена — это нормально, драйвер загружает сам winws.exe'
+    : wd === 'not-installed' ? `Служба не установлена — это нормально, драйвер загружает сам ${exe}`
     : `Состояние: ${wd}`;
   push('Драйвер WinDivert', wd === 'RUNNING' || pids.length ? 'ok' : (sysOk && dllOk ? 'warn' : 'bad'),
     `${wdText}${sysOk ? ' · WinDivert64.sys на месте' : ' · WinDivert64.sys отсутствует'}${dllOk ? '' : ' · WinDivert.dll отсутствует'}`,
     sysOk && wd === 'STOPPED'
       ? 'Осталась чужая/битая служба WinDivert — нажмите «Убрать службу и перезапустить» на вкладке «Драйвер».'
-      : (sysOk ? 'Файлы драйвера на месте: включайте Zapret, winws.exe загрузит его сам.' : 'Переустановите Zapret — файлы драйвера входят в архив.'));
+      : (sysOk ? `Файлы драйвера на месте: включайте Zapret, ${exe} загрузит его сам.` : 'Переустановите Zapret — файлы драйвера входят в архив.'));
 
   // Конфликтующие программы
   const tasks = await tasklist();
@@ -1545,9 +1546,16 @@ async function status() {
 }
 
 async function setStrategy(file) {
-  if (!STRATEGIES.some(s => s.file === file)) throw new Error('Неизвестная стратегия');
-  config.patch({ zapret: { strategy: file } });
-  log.info('ZAPRET', `Выбрана стратегия ${file}`);
+  /* Проверяем по .bat-файлам РЕАЛЬНО установленной версии: мета-таблица STRATEGIES
+     собрана под 1.10.4 и не знает стратегий 2.0.x (winws2.exe + Lua), из-за чего
+     выбор многих из них отвергался как «Неизвестная стратегия». Путь вместо имени
+     файла приводим к имени файла: проверка не отвергает корректный файл, а в
+     конфиг никогда не попадает путь. */
+  const raw = String(file == null ? '' : file);
+  const name = raw.split(/[\\/]/).pop();
+  if (!name || !listStrategies().includes(name)) throw new Error('Неизвестная стратегия');
+  config.patch({ zapret: { strategy: name } });
+  log.info('ZAPRET', `Выбрана стратегия ${name}`);
   const wasRunning = (await winwsPids()).length > 0;
   if (wasRunning) { await restart(); return { ok: true, restarted: true }; }
   return { ok: true, restarted: false };
