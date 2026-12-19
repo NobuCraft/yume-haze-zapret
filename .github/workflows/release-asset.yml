@@ -133,11 +133,11 @@ jobs:
             RESP=$(curl -sS -X POST \
               -H "Authorization: Bearer $GH_TOKEN" \
               -H "Content-Type: application/octet-stream" \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?name=$f" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?name=$f" \
               --data-binary @"$f" -w '\n%{http_code}' 2>&1) || true
             CODE=$(printf '%s' "$RESP" | tail -1)
             if [ "$CODE" != "201" ]; then
-              echo "::error::загрузка $f: HTTP $CODE — $(printf '%s' "$RESP" | head -c 600)"
+              echo "::error::загрузка $f: HTTP $CODE — $(printf '%s' "$RESP" | tr '\n' ' ' | head -c 600)"
               exit 1
             fi
             echo "ok: $f"
