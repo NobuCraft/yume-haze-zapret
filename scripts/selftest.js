@@ -520,6 +520,55 @@ async function atest(name, fn) {
     assert.strictEqual(typeof zapret.listsOk, 'function');
   });
 
+  /* ---------- 2.4.2: постоянный трей и динамическое имя движка ---------- */
+  console.log('\n== 2.4.2 ==');
+  test('трей создаётся один раз и не пересоздаётся при обновлении состояния', () => {
+    const mainSrc = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    assert.ok(!/tray\.destroy/.test(mainSrc), 'остался tray.destroy() — иконка пересоздаётся');
+    const rfStart = mainSrc.indexOf('async function refreshTray');
+    assert.ok(rfStart > 0, 'нет refreshTray');
+    const rf = mainSrc.slice(rfStart, mainSrc.indexOf('\n}', rfStart));
+    assert.ok(!/new Tray\(/.test(rf), 'refreshTray создаёт новый Tray');
+    assert.ok(/setContextMenu/.test(rf), 'refreshTray не обновляет меню');
+    const btStart = mainSrc.indexOf('function buildTray');
+    const bt = mainSrc.slice(btStart, mainSrc.indexOf('\n}', btStart));
+    assert.ok(/if \(!tray\)/.test(bt), 'buildTray должен создавать Tray только при его отсутствии');
+    // контекстное меню: состояние, версия, движок, стратегии, починка списков, перезапуск
+    const tmStart = mainSrc.indexOf('function trayMenu');
+    assert.ok(tmStart > 0, 'нет trayMenu()');
+    const tm = mainSrc.slice(tmStart, mainSrc.indexOf('\n}', tmStart));
+    assert.ok(/Yume Haze Zapret \$\{appVer\}/.test(tm), 'в меню нет версии оболочки');
+    assert.ok(/engine/.test(tm), 'в меню нет активного движка');
+    assert.ok(/label: 'Стратегия'/.test(tm), 'нет выбора стратегии в трее');
+    assert.ok(/label: 'Починить списки'/.test(tm), 'нет починки списков в трее');
+    assert.ok(/label: 'Перезапустить Zapret'/.test(tm), 'нет перезапуска Zapret в трее');
+    assert.ok(/setStrategy\(s\.file\)/.test(tm), 'выбор стратегии не вызывает setStrategy');
+  });
+  test('имя движка в диагностике и уведомлениях берётся из состояния', () => {
+    const appSrc = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+    assert.ok(/const eng = \(\) =>/.test(appSrc), 'нет помощника eng() с именем движка');
+    assert.ok(!/label: 'winws\.exe'/.test(appSrc), 'зашитая подпись движка в диагностике');
+    assert.ok(!/'winws\.exe (работает|запущен|не запустился|будет)/.test(appSrc), 'зашитое уведомление про winws.exe');
+    assert.ok(!/грузит winws\.exe</.test(appSrc), 'подпись состояния «грузит winws.exe» зашита');
+    const zapSrc = fs.readFileSync(path.join(ROOT, 'src', 'zapret.js'), 'utf8');
+    const diagStart = zapSrc.indexOf('async function diagnostics');
+    assert.ok(diagStart > 0, 'нет diagnostics()');
+    const diag = zapSrc.slice(diagStart, zapSrc.indexOf('\n}', diagStart));
+    assert.ok(!/загружает сам winws\.exe/.test(diag), 'диагностика возвращает зашитое имя движка');
+    assert.ok(/engineName\(d\)/.test(diag), 'диагностика не использует engineName()');
+    // проверка драйвера — через движок текущей установки, а не всегда bin/winws.exe
+    const vdStart = zapSrc.indexOf('async function verifyDriverLoads');
+    assert.ok(vdStart > 0, 'нет verifyDriverLoads()');
+    const vd = zapSrc.slice(vdStart, zapSrc.indexOf('\n}', vdStart));
+    assert.ok(/enginePath\(\)/.test(vd), 'проверка драйвера не использует enginePath()');
+    assert.ok(!/bin', 'winws\.exe'\)/.test(vd), 'проверка драйвера всё ещё ищет только winws.exe');
+    // выбор стратегии сверяется с реальными .bat установленной версии
+    const ssStart = zapSrc.indexOf('async function setStrategy');
+    const ss = zapSrc.slice(ssStart, zapSrc.indexOf('\n}', ssStart));
+    assert.ok(/listStrategies\(\)\.includes\(name\)/.test(ss), 'setStrategy не проверяет по установленным .bat');
+    assert.ok(!/STRATEGIES\.some\(s => s\.file === file\)/.test(ss), 'setStrategy осталась на мета-таблице 1.10.4');
+  });
+
   console.log(`\n${fail ? '✗' : '✓'} Тесты: ${pass} успешно, ${fail} с ошибками\n`);
   util.rmrf(TMP);
   process.exit(fail ? 1 : 0);
