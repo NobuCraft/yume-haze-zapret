@@ -86,10 +86,6 @@ let testRunning = false;
 let pickState = { selected: new Set(), results: [], running: false };
 let ui = { page: 'overview', sfilter: 'all', listKind: 'user', logFilter: { source: 'all', q: '' }, pmode: 'fast', channel: 'stable', editList: {}, showSecret: false, tgPings: [] };
 
-/* Активное имя движка (winws.exe у 1.10.x, winws2.exe у 2.0.x) — из состояния,
-   а не зашитое: диагностика и уведомления показывают то, что реально установлено. */
-const eng = () => (S.zapret && S.zapret.engine) || 'winws.exe';
-
 /* ---------------- тосты ---------------- */
 function toast(title, body = '', kind = 'ok', ms = 4200) {
   const box = $('#toasts');
@@ -377,6 +373,7 @@ async function renderDriver() {
   const r = await api.zapret.driver();
   if (!r || !r.ok) { box.innerHTML = `<div class="empty">Не удалось получить состояние драйвера${r && r.error ? ': ' + esc(r.error) : ''}</div>`; return; }
   const d = r.driver || r;
+  const engineLabel = (S.zapret && S.zapret.engine) || 'winws.exe';
   const [lbl, kind] = DRV_LABEL[d.service] || [d.service || '—', 'warn'];
   const sig = d.signature;
   const sigText = sig
@@ -386,7 +383,7 @@ async function renderDriver() {
     {
       ok: kind === 'ok' || d.service === 'not-installed', label: `Служба драйвера: ${lbl}`,
       detail: d.service === 'not-installed'
-        ? `Службы нет — так и должно быть: драйвер загружает сам ${eng()} из папки Zapret.`
+        ? `Службы нет — так и должно быть: драйвер загружает сам ${engineLabel} из папки Zapret.`
         : d.service === 'RUNNING'
         ? 'WinDivert загружен в ядро, перехват трафика доступен.'
         : 'Служба есть, но не работает — обычно это остаток от другого обхода. Нажмите «Убрать службу и перезапустить».',
@@ -403,7 +400,7 @@ async function renderDriver() {
       detail: d.dll && d.dll.exists ? d.dll.path : 'Файл не найден — переустановите Zapret'
     },
     {
-      ok: !!d.running, label: eng(),
+      ok: !!d.running, label: engineLabel,
       detail: d.running ? 'Работает — драйвер уже используется' : 'Не запущен',
       warnOnly: true
     }
@@ -419,7 +416,7 @@ async function renderDriver() {
       ok: miss.length === 0, warnOnly: false,
       label: 'Списки доменов и IPset',
       detail: miss.length
-        ? `Нет файлов: ${miss.join(', ')} — ${eng()} упадёт. Нажмите «Починить списки».`
+        ? `Нет файлов: ${miss.join(', ')} — ${engineLabel} упадёт. Нажмите «Починить списки».`
         : 'Все файлы из стратегий на месте'
     });
   }
@@ -436,13 +433,13 @@ async function renderDriver() {
       ok: run.pids && run.pids.length > 0,
       label: `Последний запуск: ${run.strategy}`,
       detail: run.pids && run.pids.length
-        ? `${eng()} работает (PID ${run.pids.join(', ')})`
+        ? `${engineLabel} работает (PID ${run.pids.join(', ')})`
         : `Не удалось запустить${run.code !== null ? `, код выхода ${run.code}` : ''}`,
       warnOnly: true
     });
     if (run.output) {
       rows.push({
-        ok: false, label: 'Ответ ' + eng(), warnOnly: true,
+        ok: false, label: `Ответ ${engineLabel}`, warnOnly: true,
         detail: run.output.slice(0, 600)
       });
     }
@@ -470,12 +467,13 @@ async function doAction(name, btn) {
   switch (name) {
     /* --- общее --- */
     case 'startTest': {
-      toast('Проверяю запуск…', `${eng()} будет запущен с выводом ошибок в журнал`, 'info', 3000);
+      const engineLabel = (S.zapret && S.zapret.engine) || 'winws.exe';
+      toast('Проверяю запуск…', `${engineLabel} будет запущен с выводом ошибок в журнал`, 'info', 3000);
       const r = await withBtn(btn, () => api.zapret.start());
       const res = await handleAdminResult(r, { action: 'start' });
-      if (res && res.ok) toast('Запуск успешен', `${eng()} работает (PID ${(res.pids || []).join(', ')})`, 'ok', 6000);
+      if (res && res.ok) toast('Запуск успешен', `${engineLabel} работает (PID ${(res.pids || []).join(', ')})`, 'ok', 6000);
       else if (res && res.code !== 'ELEVATION_REQUIRED') {
-        toast(`${eng()} не запустился`, res.error || '', 'err', 12000);
+        toast(`${engineLabel} не запустился`, res.error || '', 'err', 12000);
         await renderDriver();
       }
       loadState();
@@ -490,7 +488,8 @@ async function doAction(name, btn) {
       const r = await withBtn(btn, () => api.zapret.checkDriver());
       const res = await handleAdminResult(r, { action: 'driver' });
       if (res && res.ok && res.elevation === undefined) {
-        toast('Драйвер работает', `${eng()} загрузил WinDivert сам — служба не нужна`, 'ok', 7000);
+        const engineLabel = (S.zapret && S.zapret.engine) || 'winws.exe';
+        toast('Драйвер работает', `${engineLabel} загрузил WinDivert сам — служба не нужна`, 'ok', 7000);
       } else if (res && res.ok === false && res.code !== 'ELEVATION_REQUIRED') {
         toast('Драйвер не загрузился', (res.error || '') + ' Можно попробовать «Через службу Windows».', 'err', 14000);
       }
@@ -500,11 +499,12 @@ async function doAction(name, btn) {
       break;
     }
     case 'drvFix': {
-      toast('Убираю службу WinDivert…', `Драйвер загрузит сам ${eng()}`, 'info', 4000);
+      const engineLabel = (S.zapret && S.zapret.engine) || 'winws.exe';
+      toast('Убираю службу WinDivert…', `Драйвер загрузит сам ${engineLabel}`, 'info', 4000);
       const r = await withBtn(btn, () => api.zapret.driverFix());
       const res = await handleAdminResult(r, { action: 'driver' });
       if (res && res.ok) {
-        toast('Готово', res.pids && res.pids.length ? `${eng()} запущен (PID ${res.pids.join(', ')})` : 'Стратегия запущена', 'ok', 8000);
+        toast('Готово', res.pids && res.pids.length ? `${engineLabel} запущен (PID ${res.pids.join(', ')})` : 'Стратегия запущена', 'ok', 8000);
       } else if (res && res.code !== 'ELEVATION_REQUIRED') {
         toast('Запуск не удался', (res.error || '') + ' Попробуйте «Через службу Windows».', 'err', 14000);
       }
@@ -900,7 +900,6 @@ function renderOverviewInner(z, t) {
   const _tgUp = $('#tgUp');
   const _zChip = $('#zChip');
   const _zMeta = $('#zMeta');
-  const _zProc = $('#zProc');
   const _zStratKv = $('#zStratKv');
   const _zUp = $('#zUp');
   const zOn = z && z.running, tOn = t && t.running;
@@ -957,7 +956,6 @@ function renderOverviewInner(z, t) {
     _zChip.outerHTML = `<span class="chip ${zOn ? 'on' : ''}" id="zChip">${zOn ? 'работает' : z.installed ? 'остановлен' : 'не установлен'}</span>`;
     _zMeta.textContent = z.installed ? `${z.version} · ${z.dir}` : 'Установите компонент в разделе «Обновления»';
     _zUp.textContent = zOn ? dur(Date.now() - (z.startedAt || Date.now())) : '—';
-    _zProc.textContent = z.installed ? (z.engine || eng()) : '—';
     _zStratKv.textContent = strategyName(z.strategy);
     _ipCount.textContent = z.ipset ? z.ipset.lines.toLocaleString('ru-RU') : '—';
     _ipDate.textContent = z.ipset && z.ipset.updated ? new Date(z.ipset.updated).toLocaleDateString('ru-RU') : '—';
@@ -1304,9 +1302,10 @@ function renderUpdates(info) {
     </div>`;
 
   const drvState = (S.driver && S.driver.service) || null;
+  const activeEngine = (S.zapret && S.zapret.engine) || 'winws.exe';
   const drvChip = drvState === 'RUNNING' ? '<span class="chip on">работает</span>'
     : drvState === 'STOPPED' ? '<span class="chip" style="background:rgba(255,207,122,.18);color:#ffe0a5">служба не запускается</span>'
-    : `<span class="chip on">грузит ${eng()}</span>`;
+    : `<span class="chip on">грузит ${esc(activeEngine)}</span>`;
   const drvSys = S.driver && S.driver.sys;
   // сама оболочка: проверяем релизы в репозитории пользователя
   const A = (i && i.app) || null;

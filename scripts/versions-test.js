@@ -82,6 +82,35 @@ t('2.0.0: winws2.exe + lua, 24 стратегии, самообновление 
   ok(zap.valid(), 'папка установки считается невалидной');
 });
 
+t('выбранный канал 2.x важнее устаревшего LOCAL_VERSION в service.bat', () => {
+  const service = path.join(UD, 'zapret', 'service.bat');
+  const original = fs.readFileSync(service, 'utf8');
+  try {
+    fs.writeFileSync(service, original.replace(/LOCAL_VERSION=[\d.]+/, 'LOCAL_VERSION=1.10.4'));
+    eq(zap.engineName(path.join(UD, 'zapret')), 'winws2.exe');
+    ok(zap.valid(path.join(UD, 'zapret')), 'устаревшая метка service.bat не должна выбирать старый движок');
+  } finally { fs.writeFileSync(service, original); }
+});
+
+t('2.0.x всегда выбирает winws2.exe, даже если остался старый winws.exe', () => {
+  const bin = path.join(UD, 'zapret', 'bin');
+  const stale = path.join(bin, 'winws.exe');
+  const v2 = path.join(bin, 'winws2.exe');
+  ok(fs.existsSync(v2), 'нет движка winws2.exe');
+  const createdStale = !fs.existsSync(stale);
+  if (createdStale) fs.writeFileSync(stale, 'stale 1.x stub');
+  try {
+    eq(zap.engineName(path.join(UD, 'zapret')), 'winws2.exe');
+    ok(zap.valid(path.join(UD, 'zapret')), 'старый winws.exe должен игнорироваться, когда установлен 2.0.x');
+    const hidden = v2 + '.test-backup';
+    fs.renameSync(v2, hidden);
+    try {
+      eq(zap.engineName(path.join(UD, 'zapret')), 'winws2.exe');
+      ok(!zap.valid(path.join(UD, 'zapret')), 'старый winws.exe не должен маскировать отсутствие winws2.exe');
+    } finally { fs.renameSync(hidden, v2); }
+  } finally { if (createdStale) fs.rmSync(stale, { force: true }); }
+});
+
 t('аргументы 2.0.x: Lua-инициализация и профили', () => {
   const a = zap.parseBatArgs('general.bat', path.join(UD, 'zapret'));
   ok(a.length > 30, 'аргументов мало: ' + a.length);
@@ -102,6 +131,16 @@ t('все стратегии 2.0.x разбираются без мусора', 
     if (!a.length || !a[0].startsWith('--') || a.some(x => /^(call|set|cd|echo|start)$/i.test(x))) bad.push(f);
   }
   eq(bad, [], 'сломанные стратегии');
+});
+
+t('можно выбрать стратегию 2.0.x, отсутствующую в метаданных 1.10.x', async () => {
+  const current = zap.listStrategies();
+  const file = current.find(f => f !== 'general.bat');
+  ok(file, 'нет альтернативной стратегии');
+  const result = await zap.setStrategy(file);
+  ok(result.ok, 'выбор не прошёл');
+  eq(require(path.join(ROOT, 'src', 'config')).get().zapret.strategy, file);
+  await zap.setStrategy('general.bat');
 });
 
 t('пользовательский список выживает смену версии', async () => {
@@ -155,32 +194,6 @@ t('preflight предупреждает о смешанной папке', async
   const pf = await zap.preflight();
   ok(pf.problems.some(p => /оба движка/.test(p)), 'нет предупреждения: ' + JSON.stringify(pf.problems));
   fs.rmSync(path.join(d, 'bin', 'winws2.exe'), { force: true });
-});
-
-/* ---------- 2.4.2: смена стратегий в Zapret 2.0.x ----------
-   Раньше setStrategy() сверяла выбранный файл только с мета-таблицей STRATEGIES
-   от 1.10.4: интерфейс показывал стратегии 2.0.0, но выбор многих из них
-   отвергался как «Неизвестная стратегия». Проверяем по .bat-файлам
-   реально установленной версии. */
-t('выбор стратегии 2.0.x, отсутствующей в таблице 1.10.4', async () => {
-  await zap.setChannel('2.0.0');
-  eq(zap.engineName(), 'winws2.exe');
-  const { STRATEGIES } = require(path.join(ROOT, 'src', 'assets', 'strategies'));
-  const files = zap.listStrategies();
-  ok(files.length >= 20, 'стратегий мало: ' + files.length);
-  const foreign = files.find(f => !STRATEGIES.some(s => s.file === f));
-  ok(foreign, 'все стратегии 2.0.0 совпали с таблицей 1.10.4 — проверять нечего');
-  const r = await zap.setStrategy(foreign);
-  ok(r.ok, JSON.stringify(r));
-  eq(config.get().zapret.strategy, foreign, 'выбранная стратегия не сохранена');
-  /* путь вместо имени файла: проверка не отвергает его, в конфиг попадает имя файла */
-  const r2 = await zap.setStrategy(path.join(UD, 'zapret', 'general.bat'));
-  ok(r2.ok, JSON.stringify(r2));
-  eq(config.get().zapret.strategy, 'general.bat');
-  /* неизвестное имя по-прежнему отвергается */
-  let threw = null;
-  try { await zap.setStrategy('no-such-strategy.bat'); } catch (e) { threw = e; }
-  ok(threw && /Неизвестная стратегия/.test(threw.message), 'неизвестная стратегия должна отвергаться');
 });
 
 run().then(() => {

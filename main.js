@@ -133,100 +133,79 @@ function trayIcon() {
   return img.isEmpty() ? nativeImage.createEmpty() : img.resize({ width: 16, height: 16 });
 }
 
-/* Экземпляр Tray создаётся ОДИН раз: обновления состояния только переставляют
-   tooltip и контекстное меню, не уничтожая иконку (иначе в Windows ноутбуках
-   иконка мигает и теряет позицию на панели). */
 function buildTray() {
-  if (!tray) {
-    tray = new Tray(trayIcon());
-    tray.on('double-click', () => showWindow());
-    tray.on('click', () => showWindow());
-  }
+  // Один Tray на всё время жизни приложения: пересоздание на каждом тике статуса
+  // мигало значком и иногда теряло обработчики/позицию иконки в Windows.
+  if (tray) return tray;
+  tray = new Tray(trayIcon());
   tray.setToolTip('Yume Haze Zapret');
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(null, null)));
-}
-
-/* Пункты меню трея: состояние, версия и движок берутся из актуального статуса,
-   стратегии — из реально установленного канала Zapret. */
-function trayMenu(z, t) {
-  const cfg = config.get();
-  const appVer = require('./package.json').version;
-  const engine = (z && z.engine) || zapret.engineName();
-  const installed = !!(z && z.installed);
-  const zLine = z == null ? 'Zapret: …'
-    : !installed ? 'Zapret: не установлен'
-    : `Zapret: ${z.version || '—'} · ${engine} · ${z.running ? 'включён' : 'выключен'}`;
-  const tLine = `Прокси: ${t ? (t.running ? 'включён' : 'выключен') : '…'} · порт ${cfg.tg.port}`;
-  const running = !!(z && z.running);
-  const strategies = (z && z.strategies) || [];
-  const stratItems = strategies.length
-    ? strategies.map(s => ({
-        label: s.name || s.file,
-        type: 'radio',
-        checked: z.strategy === s.file,
-        click: async () => {
-          try { await zapret.setStrategy(s.file); }
-          catch (e) { log.error('ZAPRET', e.message); notify('Стратегия не выбрана', e.message); }
-          refreshTray(); pushState();
-        }
-      }))
-    : [{ label: installed ? 'Стратегий нет' : 'Установите Zapret в «Обновлениях»', enabled: false }];
-
-  return [
-    { label: `Yume Haze Zapret ${appVer}`, enabled: false },
-    { label: zLine, enabled: false },
-    { label: tLine, enabled: false },
-    { type: 'separator' },
-    { label: 'Открыть окно', click: () => showWindow() },
-    { type: 'separator' },
-    { label: '✓ Zapret включить', enabled: installed && !running, click: async () => {
-        try { await startZapret({ action: 'toggle' }); } catch (e) { log.error('ZAPRET', e.message); }
-        refreshTray(); pushState();
-      } },
-    { label: 'Остановить Zapret', enabled: installed && running, click: async () => {
-        try { await zapret.stop(); } catch (e) { log.error('ZAPRET', e.message); }
-        refreshTray(); pushState();
-      } },
-    { label: 'Перезапустить Zapret', enabled: installed && running, click: async () => {
-        try { await ((await util.isAdmin()) ? zapret.restart() : startZapret({ action: 'restart' })); }
-        catch (e) { log.error('ZAPRET', e.message); }
-        refreshTray(); pushState();
-      } },
-    { label: 'Стратегия', enabled: installed, submenu: stratItems },
-    { label: 'Починить списки', enabled: installed, click: async () => {
-        try {
-          const r = await zapret.repair({ restart: true });
-          const n = (r && r.repaired && r.repaired.length) || 0;
-          notify('Списки Zapret', n ? `Восстановлено файлов: ${n}` : 'Все файлы на месте');
-        } catch (e) { log.error('ZAPRET', 'Починка списков: ' + e.message); notify('Починка списков', e.message); }
-        refreshTray(); pushState();
-      } },
-    { type: 'separator' },
-    { label: t && t.running ? 'Остановить прокси' : 'Включить TG WS Proxy', click: async () => {
-        try { t && t.running ? await tgws.stop() : await tgws.start(); } catch (e) { log.error('TG', e.message); }
-        refreshTray(); pushState();
-      } },
-    { label: 'Копировать ссылку прокси', click: () => { clipboard.writeText(tgws.link()); notify('Ссылка скопирована', tgws.link()); } },
-    { type: 'separator' },
-    { label: 'Быстрая проверка доступности', click: async () => {
-        try { const r = await net.quickTest({ scope: 'fast' }); notify('Проверка: ' + r.score + '/100', r.services.map(s => s.name + ' ' + s.ok + '/' + s.total).join(' · ')); pushState(); }
-        catch (e) { log.error('TEST', e.message); }
-      } },
-    { label: 'Открыть журнал', click: () => { showWindow(); setTimeout(() => send('nav:go', { page: 'console' }), 350); } },
-    { type: 'separator' },
-    { label: 'Выход', click: () => { quitting = true; app.quit(); } }
-  ];
+  tray.on('double-click', () => showWindow());
+  tray.on('click', () => showWindow());
+  return tray;
 }
 
 async function refreshTray() {
   try {
-    if (!tray) buildTray();
+    const icon = buildTray();
     const cfg = config.get();
     const [z, t] = await Promise.all([zapret.status(), tgws.status()]);
-    const tip = `Yume Haze Zapret\nZapret: ${z.running ? 'включён' : 'выключен'}${z.installed ? ' · ' + z.strategy + ' · ' + z.engine : ' · не установлен'}\nПрокси: ${t.running ? 'включён' : 'выключен'} · порт ${cfg.tg.port}`;
-    tray.setToolTip(tip);
-    tray.setContextMenu(Menu.buildFromTemplate(trayMenu(z, t)));
-  } catch (_) {}
+    const tip = `Yume Haze Zapret\nZapret: ${z.running ? 'включён' : 'выключен'}${z.installed ? ` · ${z.version || ''} · ${z.strategy}` : ' · не установлен'}\nДвижок: ${z.engine || 'не установлен'}\nПрокси: ${t.running ? 'включён' : 'выключен'} · порт ${cfg.tg.port}`;
+    icon.setToolTip(tip.slice(0, 127));
+
+    const runAction = async (label, action) => {
+      try { await action(); }
+      catch (e) { log.error('TRAY', `${label}: ${e.message}`); notify('Не удалось выполнить действие', e.message); }
+      pushState();
+      await refreshTray();
+    };
+    const strategies = (z.strategies || []).map(s => ({
+      label: `${s.file === z.strategy ? '✓ ' : ''}${s.name || s.file.replace(/\.bat$/i, '')}`,
+      type: 'radio',
+      checked: s.file === z.strategy,
+      click: () => runAction('Смена стратегии', async () => {
+        try { await zapret.setStrategy(s.file); }
+        catch (e) {
+          if (e.code !== 'ELEVATION_REQUIRED') throw e;
+          await requestElevation('restart');
+        }
+      })
+    }));
+
+    const menu = Menu.buildFromTemplate([
+      { label: `Yume Haze Zapret · ${z.running ? 'работает' : 'остановлен'}`, enabled: false },
+      { label: z.installed ? `${z.version || 'Zapret'} · ${z.engine || ''}` : 'Zapret не установлен', enabled: false },
+      { type: 'separator' },
+      { label: 'Открыть окно', click: () => showWindow() },
+      { label: z.running ? 'Остановить Zapret' : 'Включить Zapret', enabled: z.installed, click: () => runAction('Zapret', async () => {
+        if (z.running) await zapret.stop();
+        else await startZapret();
+      }) },
+      { label: 'Перезапустить Zapret', enabled: z.installed, click: () => runAction('Перезапуск Zapret', async () => {
+        if (await util.isAdmin()) await zapret.restart();
+        else await startZapret({ action: 'restart' });
+      }) },
+      { label: 'Выбрать стратегию', enabled: strategies.length > 0, submenu: strategies },
+      { label: 'Починить списки Zapret', enabled: z.installed, click: () => runAction('Починка списков', async () => {
+        const r = await zapret.repair();
+        notify(r.ok ? 'Проверка списков завершена' : 'Не удалось починить списки',
+          r.repaired && r.repaired.length ? `Восстановлено: ${r.repaired.join(', ')}` : (r.error || 'Списки уже в порядке'));
+      }) },
+      { type: 'separator' },
+      { label: t.running ? 'Остановить TG WS Proxy' : 'Включить TG WS Proxy', click: () => runAction('TG WS Proxy', async () => {
+        t.running ? await tgws.stop() : await tgws.start();
+      }) },
+      { label: 'Копировать ссылку прокси', click: () => { clipboard.writeText(tgws.link()); notify('Ссылка скопирована', tgws.link()); } },
+      { type: 'separator' },
+      { label: 'Быстрая проверка доступности', click: () => runAction('Проверка сети', async () => {
+        const r = await net.quickTest({ scope: 'fast' });
+        notify(`Проверка: ${r.score}/100`, r.services.map(s => s.name + ' ' + s.ok + '/' + s.total).join(' · '));
+      }) },
+      { label: 'Открыть журнал', click: () => { showWindow(); setTimeout(() => send('nav:go', { page: 'console' }), 350); } },
+      { type: 'separator' },
+      { label: 'Выход', click: () => { quitting = true; app.quit(); } }
+    ]);
+    icon.setContextMenu(menu);
+  } catch (e) { log.tech('TRAY', 'Не удалось обновить меню: ' + e.message); }
 }
 
 /* ---------- состояние ---------- */
@@ -452,7 +431,7 @@ function registerIpc() {
   ipcMain.handle('zapret:status', wrap(async () => ok({ status: await zapret.status() })));
   ipcMain.handle('zapret:start', wrap(async () => {
     const r = await startZapret();
-    if (r && r.ok === false && r.output) log.tech('ZAPRET', `вывод ${zapret.engineName()}: ` + String(r.output).slice(0, 1500));
+    if (r && r.ok === false && r.output) log.tech('ZAPRET', 'вывод winws.exe: ' + String(r.output).slice(0, 1500));
     return ok(r);
   }));
   ipcMain.handle('zapret:stop', wrap(async () => {
@@ -837,7 +816,7 @@ app.whenReady().then(async () => {
 
   createWindow();
   buildTray();
-  refreshTray();        // первое меню — с реальной версией, движком и стратегиями
+  refreshTray();
   ensureWorker();
   applyLoginItem(config.get().app.runAtLogin);
 

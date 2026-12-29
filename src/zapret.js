@@ -59,10 +59,24 @@ async function setChannel(version, { onProgress } = {}) {
   return { ...r, version: v };
 }
 
-/* Имя exe выбранной версии */
+/* Версия, объявленная самим архивом (service.bat). Не вызывать здесь installedVersion:
+   его fallback проверяет valid(), которая должна определять движок по этой версии. */
+function declaredVersion(d = dir()) {
+  try {
+    const txt = fs.readFileSync(path.join(d, 'service.bat'), 'utf8');
+    const m = txt.match(/LOCAL_VERSION=([\d.]+)/);
+    return m ? m[1] : null;
+  } catch (_) { return null; }
+}
+
+/* Имя exe выбирается по версии, выбранной в интерфейсе, если она задана.
+   service.bat может остаться старым/частично скопированным после неудачного
+   обновления (EBUSY), тогда как выбранная версия и стратегии уже от 2.x. В таком
+   случае запускать winws.exe нельзя: сначала valid() потребует winws2.exe и
+   установщик перескопирует нужный комплект. При отсутствии явного выбора
+   источником остаётся версия из service.bat. */
 function engineName(d = dir()) {
-  const v = installedVersion(d) || channel() || ZAPRET_VERSION;
-  for (const exe of WINWS_ALL) if (fs.existsSync(path.join(d, 'bin', exe))) return exe;
+  const v = channel() || declaredVersion(d) || ZAPRET_VERSION;
   return versions.engineFor(v);
 }
 
@@ -89,8 +103,10 @@ let busy = null;           // текущая долгая операция
 /* ---------------- пути ---------------- */
 function dir() { return config.zapretDir(); }
 function valid(d = dir()) {
-  const exe = WINWS_ALL.find(e => fs.existsSync(path.join(d, 'bin', e)));
-  if (!exe) return false;
+  // Проверяем именно движок установленной версии. Наличие старого winws.exe
+  // не должно маскировать отсутствие winws2.exe в Zapret 2.x.
+  const exe = engineName(d);
+  if (!fs.existsSync(path.join(d, 'bin', exe))) return false;
   // 2.0.x без Lua-файлов не запустится: --lua-init указывает на lua\*.lua
   if (versions.engineUsesLua(exe)) {
     const lua = path.join(d, 'lua');
@@ -102,11 +118,9 @@ function lists(d = dir()) { return path.join(d, 'lists'); }
 function batPath(file) { return path.join(dir(), file); }
 
 function installedVersion(d = dir()) {
-  try {
-    const txt = fs.readFileSync(path.join(d, 'service.bat'), 'utf8');
-    const m = txt.match(/LOCAL_VERSION=([\d.]+)/);
-    return m ? m[1] : ZAPRET_VERSION;
-  } catch (_) { return valid(d) ? ZAPRET_VERSION : null; }
+  const declared = declaredVersion(d);
+  if (declared) return declared;
+  return valid(d) ? (channel() || ZAPRET_VERSION) : null;
 }
 
 /* ---------------- установка ---------------- */
@@ -173,7 +187,14 @@ async function install({ onProgress, version: wantVersion } = {}) {
   copyDir(root, target);
   if (saved) restoreUserLists(target, saved);
 
-  if (!valid(target)) throw new Error(`В архиве ${version} нет ожидаемого движка (bin\\${versions.engineFor(version)}${versions.engineUsesLua(versions.engineFor(version)) ? ' и lua\\*.lua' : ''}) — структура релиза изменилась.`);
+  const expectedEngine = versions.engineFor(version);
+  const expectedExe = path.join(target, 'bin', expectedEngine);
+  const hasExpectedLua = !versions.engineUsesLua(expectedEngine) ||
+    (fs.existsSync(path.join(target, 'lua')) && fs.readdirSync(path.join(target, 'lua')).some(n => /\.lua$/i.test(n)));
+  if (!fs.existsSync(expectedExe) || !hasExpectedLua) {
+    throw new Error(`Zapret ${version} скопирован не полностью: нужен bin\\${expectedEngine}${versions.engineUsesLua(expectedEngine) ? ' и lua\\*.lua' : ''}. Перезапустите приложение и повторите установку.`);
+  }
+  if (!valid(target)) throw new Error(`Установка Zapret ${version} не прошла проверку движка ${expectedEngine}.`);
   ensureUserLists(target);
   /* zapret умеет сам себя обновлять (service.bat check_updates): файл-флаг заставляет
      его качать latest и затирать выбранную пользователем версию. Гасим принудительно. */
@@ -839,14 +860,14 @@ async function preflight() {
   });
   info.missingLists = missingLists;
   if (missingLists.length) {
-    problems.push(`В zapret\\lists нет файлов: ${missingLists.join(', ')} — ${info.engine} упадёт с «cannot access ipset file». Нажмите «Починить списки».`);
+    problems.push(`В zapret\\lists нет файлов: ${missingLists.join(', ')} — winws.exe упадёт с «cannot access ipset file». Нажмите «Починить списки».`);
   }
 
   info.driver = await serviceState('WinDivert');
   info.admin = await isAdmin();
 
   if (info.driver === 'not-installed') {
-    info.driverNote = `Служба драйвера WinDivert не создана — это нормально: драйвер загружает сам ${info.engine}.`;
+    info.driverNote = 'Служба драйвера WinDivert не создана — это нормально: драйвер загружает сам winws.exe.';
   } else if (info.driver === 'STOPPED') {
     problems.push('Служба WinDivert установлена, но не запущена.');
   }
@@ -873,7 +894,7 @@ async function start({ force = false } = {}) {
   if (!IS_WIN) throw new Error('Zapret работает только в Windows');
   if (!valid()) throw new Error('Zapret не установлен');
   if (!(await isAdmin())) {
-    const e = new Error('Нужны права администратора: winws.exe загружает драйвер WinDivert, без этого Windows выдаёт звук ошибки и обход не стартует.');
+    const e = new Error(`Нужны права администратора: ${engineName()} загружает драйвер WinDivert, без этого Windows выдаёт звук ошибки и обход не стартует.`);
     e.code = 'ELEVATION_REQUIRED';
     throw e;
   }
@@ -1281,14 +1302,14 @@ async function driverCheck() {
 
   const test = await verifyDriverLoads();
   if (test.ok) {
-    log.ok('ZAPRET', 'Драйвер WinDivert работает: winws.exe загрузил его сам, служба не требуется');
+    log.ok('ZAPRET', `Драйвер WinDivert работает: ${engineName()} загрузил его сам, служба не требуется`);
     log.info('ZAPRET', 'Теперь стратегию можно запускать кнопкой «Включить Zapret»');
     return { ok: true, state: await serviceState('WinDivert'), verified: true, cleaned: cleaned.removed };
   }
 
   const code = test.code;
   const hint = code ? driverErrorHint(code) : explainOutput(test.output || '');
-  const msg = hint || test.output || 'winws.exe не смог загрузить драйвер WinDivert';
+  const msg = hint || test.output || `${engineName()} не смог загрузить драйвер WinDivert`;
   log.warn('ZAPRET', 'Драйвер не загрузился: ' + String(msg).slice(0, 300));
   return {
     ok: false,
@@ -1300,12 +1321,14 @@ async function driverCheck() {
   };
 }
 
-/* Проверка загрузки драйвера: запускаем движок текущей установки (winws.exe 1.x
-   или winws2.exe 2.x) с аргументами текущей стратегии и смотрим, живёт ли процесс.
-   Если живёт — драйвер открылся (его создал сам движок). */
+/* Проверка загрузки драйвера: запускаем winws.exe с аргументами текущей стратегии
+   и смотрим, живёт ли процесс. Если живёт — драйвер открылся (его создал сам winws.exe). */
 async function verifyDriverLoads(file) {
+  // 1.10.x использует winws.exe, а 2.0.x — winws2.exe. Проверка драйвера
+  // обязана запускать тот же движок, что и обычная стратегия.
   const exe = enginePath();
-  if (!fs.existsSync(exe)) return { ok: false, output: `${engineName()} не найден — переустановите Zapret`, code: null };
+  const exeName = path.basename(exe);
+  if (!fs.existsSync(exe)) return { ok: false, output: `${exeName} не найден — переустановите Zapret`, code: null };
   const strat = file || config.get().zapret.strategy || 'general.bat';
   let argv;
   try {
@@ -1452,7 +1475,7 @@ async function diagnostics() {
     });
     push('Списки доменов и IPset', gone.length ? 'bad' : 'ok',
       gone.length ? `Нет файлов: ${gone.join(', ')}` : `Все файлы на месте (${L})`,
-      `Нажмите «Починить списки» — файлы будут созданы, и ${exe} перестанет падать с «cannot access ipset file».`);
+      'Нажмите «Починить списки» — файлы будут созданы, и winws.exe перестанет падать с «cannot access ipset file».');
   }
 
   const pids = await winwsPids();
@@ -1470,13 +1493,13 @@ async function diagnostics() {
   const dllOk = fs.existsSync(path.join(d, 'bin', 'WinDivert.dll'));
   const wdText = wd === 'RUNNING' ? 'Служба запущена'
     : wd === 'STOPPED' ? 'Служба установлена, но не запущена'
-    : wd === 'not-installed' ? `Служба не установлена — это нормально, драйвер загружает сам ${exe}`
+    : wd === 'not-installed' ? 'Служба не установлена — это нормально, драйвер загружает сам winws.exe'
     : `Состояние: ${wd}`;
   push('Драйвер WinDivert', wd === 'RUNNING' || pids.length ? 'ok' : (sysOk && dllOk ? 'warn' : 'bad'),
     `${wdText}${sysOk ? ' · WinDivert64.sys на месте' : ' · WinDivert64.sys отсутствует'}${dllOk ? '' : ' · WinDivert.dll отсутствует'}`,
     sysOk && wd === 'STOPPED'
       ? 'Осталась чужая/битая служба WinDivert — нажмите «Убрать службу и перезапустить» на вкладке «Драйвер».'
-      : (sysOk ? `Файлы драйвера на месте: включайте Zapret, ${exe} загрузит его сам.` : 'Переустановите Zapret — файлы драйвера входят в архив.'));
+      : (sysOk ? 'Файлы драйвера на месте: включайте Zapret, winws.exe загрузит его сам.' : 'Переустановите Zapret — файлы драйвера входят в архив.'));
 
   // Конфликтующие программы
   const tasks = await tasklist();
@@ -1546,16 +1569,16 @@ async function status() {
 }
 
 async function setStrategy(file) {
-  /* Проверяем по .bat-файлам РЕАЛЬНО установленной версии: мета-таблица STRATEGIES
-     собрана под 1.10.4 и не знает стратегий 2.0.x (winws2.exe + Lua), из-за чего
-     выбор многих из них отвергался как «Неизвестная стратегия». Путь вместо имени
-     файла приводим к имени файла: проверка не отвергает корректный файл, а в
-     конфиг никогда не попадает путь. */
-  const raw = String(file == null ? '' : file);
-  const name = raw.split(/[\\/]/).pop();
-  if (!name || !listStrategies().includes(name)) throw new Error('Неизвестная стратегия');
-  config.patch({ zapret: { strategy: name } });
-  log.info('ZAPRET', `Выбрана стратегия ${name}`);
+  // Набор Flowseal зависит от выбранного канала. STRATEGIES содержит только
+  // метаданные старого 1.10.x, поэтому whitelist по нему ломал все профили 2.0.x.
+  // Берём только имя файла из текущей папки — это одновременно поддерживает
+  // новые стратегии и не позволяет передать путь вида ..\\something.bat.
+  const available = listStrategies();
+  if (typeof file !== 'string' || path.basename(file) !== file || !available.includes(file)) {
+    throw new Error('Неизвестная стратегия в текущей версии Zapret');
+  }
+  config.patch({ zapret: { strategy: file } });
+  log.info('ZAPRET', `Выбрана стратегия ${file}`);
   const wasRunning = (await winwsPids()).length > 0;
   if (wasRunning) { await restart(); return { ok: true, restarted: true }; }
   return { ok: true, restarted: false };
