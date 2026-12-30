@@ -18,13 +18,13 @@
    `main.js`, `preload.js`, `src/`, `renderer/`, `scripts/`, `res/`, `tests/`, `package.json`,
    `README.md`, `LICENSE`, `.gitignore`).
    > `node_modules` и `release` загружать не нужно — они в `.gitignore`.
-7. Commit message: `Yume Haze Zapret 2.4.4`, нажать **Commit changes**.
+7. Commit message: `Yume Haze Zapret 2.4.5`, нажать **Commit changes**.
 
 Установщик (81 МБ) в репозиторий **не кладём** — он идёт в раздел **Releases**:
 
-8. Вкладка **Releases** → **Create a new release** → Tag: `v2.4.4`
-9. Заголовок: `Yume Haze Zapret 2.4.4`, в описании — список изменений (см. `CHANGELOG.md`).
-10. Прикрепить файл `YumeHazeZapret-2.4.4-setup.exe` в раздел «Attach binaries».
+8. Вкладка **Releases** → **Create a new release** → Tag: `v2.4.5`
+9. Заголовок: `Yume Haze Zapret 2.4.5`, в описании — список изменений (см. `CHANGELOG.md`).
+10. Прикрепить файл `YumeHazeZapret-2.4.5-setup.exe` в раздел «Attach binaries».
 11. **Publish release**.
 
 ---
@@ -38,7 +38,7 @@ git init
 git add .
 git status                 # проверить: node_modules и release не должны попасть
 
-git commit -m "Yume Haze Zapret 2.4.4"
+git commit -m "Yume Haze Zapret 2.4.5"
 
 # свой репозиторий (замените USERNAME на свой логин)
 git remote add origin https://github.com/USERNAME/yume-haze-zapret.git
@@ -53,12 +53,12 @@ git push -u origin main
 Тег для релиза:
 
 ```bash
-git tag -a v2.4.4 -m "Yume Haze Zapret 2.4.4"
-git push origin v2.4.4
+git tag -a v2.4.5 -m "Yume Haze Zapret 2.4.5"
+git push origin v2.4.5
 ```
 
-Дальше на сайте: **Releases → Draft a new release → выбрать тег v2.4.4 → прикрепить
-`YumeHazeZapret-2.4.4-setup.exe` → Publish**.
+Дальше на сайте: **Releases → Draft a new release → выбрать тег v2.4.5 → прикрепить
+`YumeHazeZapret-2.4.5-setup.exe` → Publish**.
 
 ---
 
@@ -68,7 +68,7 @@ git push origin v2.4.4
 |---|---|
 | `.gitignore` | исключает `node_modules/`, `release/`, `dist/`, `*.log` |
 | `LICENSE` | MIT — наш код свободно копировать и менять |
-| `CHANGELOG.md` | история версий (2.1.0 → 2.4.4) |
+| `CHANGELOG.md` | история версий (2.1.0 → 2.4.5) |
 | `README.md` | описание, быстрый старт, структура, FAQ |
 
 ## Важно про упоминание Flowseal

@@ -20,15 +20,26 @@ function cmp(a, b) {
   return 0;
 }
 
+function updateChannelForConfig(app = {}) {
+  return app.updateChannel === 'beta' && app.canaryEnabled !== false ? 'beta' : 'stable';
+}
+
+function chooseAppRelease(releases, channel = 'stable') {
+  const usable = (Array.isArray(releases) ? releases : []).filter(r => r && !r.draft);
+  if (channel === 'beta') return usable.find(r => r.prerelease) || usable.find(r => !r.prerelease) || null;
+  return usable.find(r => !r.prerelease) || null;
+}
+
 async function check({ force = false } = {}) {
   const cfg = config.get();
   const cached = readJson(cacheFile(), null);
-  if (!force && cached && Date.now() - cached.at < 6 * 3600 * 1000) {
+  const updateChannel = updateChannelForConfig(cfg.app);
+  if (!force && cached && cached.channel === updateChannel && Date.now() - cached.at < 6 * 3600 * 1000) {
     return { ...cached, cached: true };
   }
   const out = {
     at: Date.now(),
-    channel: 'stable',
+    channel: updateChannel,
     zapret: {
       current: zapret.installedVersion(),
       latest: zapret.channel(),
@@ -74,15 +85,25 @@ async function check({ force = false } = {}) {
   out.tg.status = !out.tg.current ? 'install'
     : cmp(out.tg.latest, out.tg.current) > 0 ? 'update' : 'ok';
 
-  // Оболочка (проверяем наш собственный релиз, если он задан)
+  // Stable tracks latest non-prerelease; beta opts into the newest canary prerelease.
   const appRepo = cfg.app.repo || null;
   if (appRepo) {
     try {
-      const rel = await getJson(`https://api.github.com/repos/${appRepo}/releases/latest`);
-      out.app.latest = (rel.tag_name || '').replace(/^v/, '');
-      out.app.status = cmp(out.app.latest, out.app.current) > 0 ? 'update' : 'ok';
-      out.app.url = rel.html_url;
-    } catch (_) {}
+      let rel;
+      if (updateChannel === 'beta') {
+        const releases = await getJson(`https://api.github.com/repos/${appRepo}/releases?per_page=30`);
+        rel = chooseAppRelease(releases, 'beta');
+      } else {
+        rel = await getJson(`https://api.github.com/repos/${appRepo}/releases/latest`);
+      }
+      if (rel) {
+        out.app.latest = String(rel.tag_name || '').replace(/^v/, '');
+        out.app.status = cmp(out.app.latest, out.app.current) > 0 ? 'update' : 'ok';
+        out.app.url = rel.html_url;
+        out.app.prerelease = !!rel.prerelease;
+        out.app.notes = String(rel.body || '').slice(0, 4000);
+      }
+    } catch (e) { out.errors.push('Оболочка: ' + e.message); }
   }
 
   writeJson(cacheFile(), out);
@@ -127,4 +148,4 @@ async function updateAll({ onProgress } = {}) {
 }
 
 module.exports = {
-  appUpdate, check, pendingCount, updateAll, cmp, cacheFile };
+  appUpdate, check, pendingCount, updateAll, cmp, cacheFile, chooseAppRelease, updateChannelForConfig };

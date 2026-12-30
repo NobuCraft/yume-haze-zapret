@@ -14,6 +14,13 @@ const ROOT = path.join(__dirname, '..');
 const BIN = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron');
 const PORT = 9333;
 const userData = fs.mkdtempSync('/tmp/yh-ui-');
+const zapretFixture = path.join(userData, 'zapret-fixture');
+fs.cpSync(path.join(ROOT, 'tests', 'fixtures', 'zapret'), zapretFixture, { recursive: true });
+fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify({
+  version: 4,
+  zapret: { installDir: zapretFixture, channel: '1.10.4', strategy: 'general.bat', ipsetMode: 'loaded',
+    gameFilter: { mode: 'off', tcp: '1024-65535', udp: '1024-65535' } }
+}));
 const app = spawn(BIN, ['.', '--no-sandbox', '--disable-gpu', `--user-data-dir=${userData}`,
   `--remote-debugging-port=${PORT}`], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -94,6 +101,32 @@ function rpc(url) {
              first: v && v.ok && v.list[0] ? v.list[0].version + '/' + v.list[0].engine : null };
   })()`);
 
+  // Real IPC interaction checks against a disposable Flowseal fixture: options
+  // must survive polling/render, persist, and strategy selection must not be lost.
+  const interactionInfo = await evaluate(`(async () => {
+    const click = s => { const e = document.querySelector(s); if (!e) throw new Error('missing '+s); e.click(); };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    click('[data-go="zapret"]'); await sleep(300);
+    click('.tabs[data-tabs="z"] [data-tab="ipset"]'); await sleep(250);
+    const ipset = [];
+    for (const mode of ['any','none','loaded']) {
+      click('[data-opts="ipset"] [data-v="'+mode+'"]'); await sleep(800);
+      const settings = await window.api.settings();
+      const selected = document.querySelector('[data-opts="ipset"] .opt.on')?.dataset.v;
+      ipset.push({ mode: settings.settings.zapret.ipsetMode, selected });
+    }
+    click('.tabs[data-tabs="z"] [data-tab="game"]'); await sleep(250);
+    click('[data-opts="game"] [data-v="all"]'); await window.api.state(); await sleep(700);
+    const stagedGame = document.querySelector('[data-opts="game"] .opt.on')?.dataset.v;
+    click('[data-act="applyGame"]'); await sleep(900);
+    const afterGame = await window.api.settings();
+    click('.tabs[data-tabs="z"] [data-tab="strat"]'); await sleep(250);
+    click('[data-strat="general (ALT11).bat"]'); await sleep(700);
+    const afterStrategy = await window.api.settings();
+    return { ipset, stagedGame, gamePersisted: afterGame.settings.zapret.gameFilter.mode,
+             strategyPersisted: afterStrategy.settings.zapret.strategy };
+  })()`);
+
   console.log('--- разделы');
   let bad = 0;
   for (const r of report) {
@@ -102,6 +135,8 @@ function rpc(url) {
     console.log(`${okRow ? '✓' : '✗'} ${r.page.padEnd(12)} символов=${String(r.chars).padStart(5)} узлов=${String(r.nodes).padStart(4)}  ${r.head.slice(0, 50)}`);
   }
   console.log('--- версии Zapret:', JSON.stringify(versionsInfo));
+  console.log('--- переключатели/кнопки:', JSON.stringify(interactionInfo));
+  if (!interactionInfo || interactionInfo.ipset.some(x => x.mode !== x.selected) || interactionInfo.stagedGame !== 'all' || interactionInfo.gamePersisted !== 'all' || interactionInfo.strategyPersisted !== 'general (ALT11).bat') bad++;
   if (consoleErrors.length) { console.log('--- ошибки:', consoleErrors.slice(0, 5).join('\n')); bad++; }
   console.log(bad ? `\n✗ ИНТЕРФЕЙС: проблем ${bad}` : `\n✓ ИНТЕРФЕЙС: все ${report.length} разделов отрисованы и заполнены`);
   c.close();

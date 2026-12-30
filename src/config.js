@@ -2,13 +2,13 @@
 /* Конфигурация приложения: значения по умолчанию, валидация, миграция, сброс */
 const fs = require('fs');
 const path = require('path');
-const { readJson, writeJson, ensureDir, randomHex, paths } = require('./util');
+const { writeJson, ensureDir, randomHex, paths } = require('./util');
 
 const SETTINGS_FILE = () => path.join(paths().userData, 'settings.json');
 
 function defaults() {
   return {
-    version: 3,
+    version: 4,
     zapret: {
       installDir: null,                       // null → <userData>/zapret
       binPath: null,                          // необязательный путь к zapret вручную
@@ -53,6 +53,8 @@ function defaults() {
       language: 'ru',
       autoUpdateCheck: true,
       autoInstall: false,
+      updateChannel: 'stable',                  // stable | beta (opt-in canary)
+      canaryEnabled: true,                       // feature flag; off => beta feed blocked
       useMirror: true,
       logMaxMb: 5
     },
@@ -64,11 +66,57 @@ let cfg = null;
 
 function load() {
   const d = defaults();
-  const saved = readJson(SETTINGS_FILE(), {}) || {};
-  cfg = merge(d, saved);
+  const file = SETTINGS_FILE();
+  let saved = {};
+  if (fs.existsSync(file)) {
+    try {
+      const raw = fs.readFileSync(file, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('settings.json must contain an object');
+      saved = parsed;
+      const oldVersion = Number.isInteger(parsed.version) ? parsed.version : 0;
+      if (oldVersion < d.version) {
+        const backup = `${file}.bak.v${oldVersion}`;
+        if (!fs.existsSync(backup)) fs.copyFileSync(file, backup);
+      }
+    } catch (e) {
+      const corrupt = `${file}.corrupt-${Date.now()}`;
+      try { fs.copyFileSync(file, corrupt); } catch (_) {}
+      const backups = fs.readdirSync(path.dirname(file)).filter(n => /^settings\.json\.bak\.v\d+$/.test(n)).sort().reverse();
+      let restored = false;
+      for (const name of backups) {
+        try {
+          const candidate = JSON.parse(fs.readFileSync(path.join(path.dirname(file), name), 'utf8'));
+          if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) { saved = candidate; restored = true; break; }
+        } catch (_) {}
+      }
+      if (!restored) saved = {};
+      console.warn(`[CONFIG] Повреждён settings.json (${e.message}); использую ${restored ? 'резервную копию' : 'настройки по умолчанию'}. Сохранён: ${corrupt}`);
+    }
+  }
+  cfg = validate(merge(d, saved), d);
   if (!cfg.tg.secret || !/^[0-9a-f]{32}$/i.test(cfg.tg.secret)) cfg.tg.secret = randomHex(16);
   save();
   return cfg;
+}
+
+function validate(value, d = defaults()) {
+  const out = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  for (const section of ['zapret', 'tg', 'app', 'history']) {
+    if (!out[section] || typeof out[section] !== 'object' || Array.isArray(out[section])) out[section] = { ...d[section] };
+  }
+  if (!out.zapret.gameFilter || typeof out.zapret.gameFilter !== 'object' || Array.isArray(out.zapret.gameFilter)) out.zapret.gameFilter = { ...d.zapret.gameFilter };
+  if (!out.zapret.lists || typeof out.zapret.lists !== 'object' || Array.isArray(out.zapret.lists)) out.zapret.lists = { ...d.zapret.lists };
+  if (!['loaded', 'any', 'none'].includes(out.zapret.ipsetMode)) out.zapret.ipsetMode = d.zapret.ipsetMode;
+  if (!['off', 'tcp', 'udp', 'all'].includes(out.zapret.gameFilter.mode)) out.zapret.gameFilter.mode = d.zapret.gameFilter.mode;
+  for (const k of ['tcp', 'udp']) if (typeof out.zapret.gameFilter[k] !== 'string') out.zapret.gameFilter[k] = d.zapret.gameFilter[k];
+  if (!['stable', 'beta'].includes(out.app.updateChannel)) out.app.updateChannel = d.app.updateChannel;
+  if (!Number.isFinite(Number(out.tg.port)) || Number(out.tg.port) < 1 || Number(out.tg.port) > 65535) out.tg.port = d.tg.port;
+  out.tg.port = Number(out.tg.port);
+  if (!Array.isArray(out.tg.dcIp) || out.tg.dcIp.some(v => typeof v !== 'string')) out.tg.dcIp = [...d.tg.dcIp];
+  if (!/^[0-9a-f]{32}$/i.test(String(out.tg.secret || ''))) out.tg.secret = randomHex(16);
+  out.version = d.version;
+  return out;
 }
 
 function merge(base, extra) {

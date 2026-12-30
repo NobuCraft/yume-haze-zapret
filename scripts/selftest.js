@@ -58,6 +58,30 @@ async function atest(name, fn) {
     assert.equal(again.zapret.strategy, 'general (ALT11).bat');
     config.patch({ zapret: { strategy: 'general.bat' } });
   });
+  test('upgrade 2.4.2 → 2.4.5: backup схемы, старые настройки и битый JSON', () => {
+    const file = config.SETTINGS_FILE();
+    const original = fs.readFileSync(file);
+    try {
+      const legacy = JSON.parse(JSON.stringify(config.get()));
+      legacy.version = 3; // схема настроек из 2.4.2
+      delete legacy.app.updateChannel; delete legacy.app.canaryEnabled;
+      legacy.zapret.ipsetMode = 'broken-mode';
+      legacy.zapret.lists.user = '# old list\nlegacy.example\n';
+      fs.writeFileSync(file, JSON.stringify(legacy));
+      const migrated = config.load();
+      assert.equal(migrated.version, 4);
+      assert.equal(migrated.zapret.ipsetMode, 'loaded');
+      assert.equal(migrated.app.updateChannel, 'stable');
+      assert.ok(migrated.app.canaryEnabled);
+      assert.match(migrated.zapret.lists.user, /legacy\.example/, 'старый пользовательский список потерян');
+      assert.ok(fs.existsSync(file + '.bak.v3'), 'нет копии схемы v3');
+      fs.writeFileSync(file, '{broken json');
+      const recovered = config.load();
+      assert.equal(recovered.version, 4);
+      assert.equal(recovered.zapret.ipsetMode, 'loaded');
+      assert.match(recovered.zapret.lists.user, /legacy\.example/);
+    } finally { fs.writeFileSync(file, original); config.load(); }
+  });
   test('reset возвращает умолчания', () => {
     config.patch({ tg: { port: 9999 } });
     config.reset('tg');
@@ -80,6 +104,17 @@ async function atest(name, fn) {
   test('zapret.dir указывает на фикстуру', () => assert.equal(zapret.dir(), realDir));
   test('zapret.valid() находит bin\\winws.exe', () => assert.equal(zapret.valid(), true));
   test('версия из service.bat = 1.10.4', () => assert.equal(zapret.installedVersion(), '1.10.4'));
+  test('установка: отказ проверки откатывает staging и оставляет прежнюю папку', () => {
+    const target = path.join(TMP, 'tx-target');
+    const stage = path.join(TMP, 'tx-stage');
+    fs.mkdirSync(target, { recursive: true }); fs.writeFileSync(path.join(target, 'version.txt'), 'old');
+    for (const code of ['EBUSY', 'ENOSPC']) {
+      fs.mkdirSync(stage, { recursive: true }); fs.writeFileSync(path.join(stage, 'version.txt'), 'bad');
+      assert.throws(() => zapret.commitStagedInstall(target, stage, () => { const e = new Error(`simulated ${code}`); e.code = code; throw e; }), new RegExp(`simulated ${code}`));
+      assert.equal(fs.readFileSync(path.join(target, 'version.txt'), 'utf8'), 'old');
+      assert.ok(!fs.existsSync(stage));
+    }
+  });
 
   test('args для службы: раскрыты %BIN%/%LISTS%/%GameFilter%', () => {
     const args = zapret.parseBatArgs('general.bat', realDir);
@@ -124,24 +159,37 @@ async function atest(name, fn) {
 
   console.log('\n== IPset ==');
   const L = zapret.lists(realDir);
-  test('режим loaded определяется по непустому списку', () => {
+  test('режим loaded определяется по сохранённой настройке', () => {
     fs.writeFileSync(path.join(L, 'ipset-all.txt'), '1.2.3.4/32\n5.6.7.8/32\n');
+    config.patch({ zapret: { ipsetMode: 'loaded' } });
     assert.equal(zapret.ipsetState(realDir).mode, 'loaded');
   });
   test('режим none → строка-заглушка 203.0.113.113/32 + backup', () => {
+    config.patch({ zapret: { ipsetMode: 'none' } });
     zapret.applyIpsetMode(realDir, 'none');
     assert.match(fs.readFileSync(path.join(L, 'ipset-all.txt'), 'utf8'), /203\.0\.113\.113/);
     assert.ok(fs.existsSync(path.join(L, 'ipset-all.txt.backup')));
     assert.equal(zapret.ipsetState(realDir).mode, 'none');
   });
   test('режим any → пустой файл', () => {
+    config.patch({ zapret: { ipsetMode: 'any' } });
     zapret.applyIpsetMode(realDir, 'any');
     assert.equal(fs.readFileSync(path.join(L, 'ipset-all.txt'), 'utf8').trim(), '');
     assert.equal(zapret.ipsetState(realDir).mode, 'any');
   });
   test('возврат в loaded из backup', () => {
+    config.patch({ zapret: { ipsetMode: 'loaded' } });
     zapret.applyIpsetMode(realDir, 'loaded');
     assert.match(fs.readFileSync(path.join(L, 'ipset-all.txt'), 'utf8'), /1\.2\.3\.4/);
+  });
+  await atest('setIpsetMode сохраняет выбор и не трогает выбранную стратегию', async () => {
+    config.patch({ zapret: { strategy: 'general.bat', ipsetMode: 'loaded' } });
+    const r = await zapret.setIpsetMode('any');
+    assert.equal(r.mode, 'any');
+    assert.equal(config.get().zapret.ipsetMode, 'any');
+    assert.equal(config.get().zapret.strategy, 'general.bat');
+    assert.equal(zapret.ipsetState(realDir).mode, 'any');
+    await zapret.setIpsetMode('loaded');
   });
 
   console.log('\n== пользовательские списки ==');
@@ -260,6 +308,15 @@ async function atest(name, fn) {
     assert.equal(updates.cmp('1.10.4', '1.10.3'), 1);
     assert.equal(updates.cmp('v1.11.4', '1.11.3'), 1);
     assert.equal(updates.cmp('1.9.9', '1.10.0'), -1);
+    const releases = [
+      { tag_name: 'v2.4.5-beta.1', prerelease: true },
+      { tag_name: 'v2.4.4', prerelease: false },
+      { tag_name: 'v2.4.6-draft', prerelease: true, draft: true }
+    ];
+    assert.equal(updates.chooseAppRelease(releases, 'stable').tag_name, 'v2.4.4');
+    assert.equal(updates.chooseAppRelease(releases, 'beta').tag_name, 'v2.4.5-beta.1');
+    assert.equal(updates.updateChannelForConfig({ updateChannel: 'beta', canaryEnabled: true }), 'beta');
+    assert.equal(updates.updateChannelForConfig({ updateChannel: 'beta', canaryEnabled: false }), 'stable');
   });
 
   console.log('\n== журнал ==');

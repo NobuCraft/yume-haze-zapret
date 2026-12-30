@@ -169,32 +169,58 @@ async function install({ onProgress, version: wantVersion } = {}) {
   stopQuiet();
   await new Promise(r => setTimeout(r, 600));
 
-  /* Смена версии: набор .bat у 1.10.x и 2.0.x разный, поэтому старую папку
-     нужно заменить целиком (иначе остаются стратегии winws2.exe и счётчик путается).
-     Пользовательские списки при этом сохраняем. */
+  /* Транзакция установки: проверка архива → staging-копия → проверка →
+     атомарная замена → очистка rollback. Старую папку не удаляем до проверки новой. */
   const prev = installedVersion(target);
-  const switching = fs.existsSync(target) && prev && prev !== version;
-  let saved = null;
-  if (switching) {
-    saved = saveUserLists(target);
-    rmrf(target);
-    log.info('ZAPRET', `Смена версии ${prev} → ${version}: папка Zapret пересоздана, списки сохранены`);
-  } else if (fs.existsSync(target) && !valid(target)) {
-    saved = saveUserLists(target);
-    rmrf(target);
-  }
-  ensureDir(target);
-  copyDir(root, target);
-  if (saved) restoreUserLists(target, saved);
-
+  const stage = target + '.staging';
+  const rollback = target + '.rollback';
+  const tx = { stage: 'checking' };
+  const transition = next => {
+    const allowed = { checking: ['copying'], copying: ['verifying'], verifying: ['replacing'], replacing: ['committed', 'rolled-back'] };
+    if (!allowed[tx.stage] || !allowed[tx.stage].includes(next)) throw new Error(`Недопустимый переход установки: ${tx.stage} → ${next}`);
+    tx.stage = next;
+    log.info('ZAPRET', `Установка ${version}: ${next}`);
+  };
   const expectedEngine = versions.engineFor(version);
-  const expectedExe = path.join(target, 'bin', expectedEngine);
-  const hasExpectedLua = !versions.engineUsesLua(expectedEngine) ||
-    (fs.existsSync(path.join(target, 'lua')) && fs.readdirSync(path.join(target, 'lua')).some(n => /\.lua$/i.test(n)));
-  if (!fs.existsSync(expectedExe) || !hasExpectedLua) {
-    throw new Error(`Zapret ${version} скопирован не полностью: нужен bin\\${expectedEngine}${versions.engineUsesLua(expectedEngine) ? ' и lua\\*.lua' : ''}. Перезапустите приложение и повторите установку.`);
+  const verifyTree = p => {
+    const expectedExe = path.join(p, 'bin', expectedEngine);
+    const luaOk = !versions.engineUsesLua(expectedEngine) ||
+      (fs.existsSync(path.join(p, 'lua')) && fs.readdirSync(path.join(p, 'lua')).some(n => /\.lua$/i.test(n)));
+    if (!fs.existsSync(expectedExe) || !luaOk) {
+      throw new Error(`Zapret ${version} неполный: нужен bin\\${expectedEngine}${versions.engineUsesLua(expectedEngine) ? ' и lua\\*.lua' : ''}.`);
+    }
+  };
+  let saved = fs.existsSync(target) ? saveUserLists(target) : null;
+  try {
+    transition('copying');
+    rmrf(stage);
+    ensureDir(stage);
+    copyDir(root, stage);
+    if (saved) restoreUserLists(stage, saved);
+    transition('verifying');
+    verifyTree(stage);
+    if (!valid(stage)) throw new Error(`Проверка staged-копии не прошла (${expectedEngine}).`);
+    ensureUserLists(stage);
+
+    transition('replacing');
+    try {
+      commitStagedInstall(target, stage, p => {
+        verifyTree(p);
+        if (!valid(p)) throw new Error(`Проверка после замены не прошла (${expectedEngine}).`);
+      });
+      transition('committed');
+    } catch (replaceError) {
+      transition('rolled-back');
+      throw new Error(`Обновление откатано, старая версия сохранена: ${replaceError.message}`);
+    }
+  } catch (e) {
+    rmrf(stage);
+    if (tx.stage === 'replacing' && fs.existsSync(rollback) && !fs.existsSync(target)) {
+      try { fs.renameSync(rollback, target); transition('rolled-back'); } catch (_) {}
+    }
+    throw e;
   }
-  if (!valid(target)) throw new Error(`Установка Zapret ${version} не прошла проверку движка ${expectedEngine}.`);
+  if (prev && prev !== version) log.info('ZAPRET', `Версия заменена: ${prev} → ${version}; пользовательские списки сохранены`);
   ensureUserLists(target);
   /* zapret умеет сам себя обновлять (service.bat check_updates): файл-флаг заставляет
      его качать latest и затирать выбранную пользователем версию. Гасим принудительно. */
@@ -250,9 +276,25 @@ function copyDir(src, dest) {
     const s = path.join(src, it.name);
     const d = path.join(dest, it.name);
     if (it.isDirectory()) copyDir(s, d);
-    else {
-      try { fs.copyFileSync(s, d); } catch (e) { log.warn('ZAPRET', `Не удалось скопировать ${it.name}: ${e.message}`); }
-    }
+    else fs.copyFileSync(s, d);
+  }
+}
+
+/* Commit staged directory; if promotion or post-check fails, restore previous tree. */
+function commitStagedInstall(target, stage, verify) {
+  const rollback = target + '.rollback';
+  if (fs.existsSync(rollback)) rmrf(rollback);
+  const hadTarget = fs.existsSync(target);
+  if (hadTarget) fs.renameSync(target, rollback);
+  try {
+    fs.renameSync(stage, target);
+    verify(target);
+    if (fs.existsSync(rollback)) rmrf(rollback);
+    return { ok: true };
+  } catch (e) {
+    if (fs.existsSync(target)) rmrf(target);
+    if (hadTarget && fs.existsSync(rollback)) fs.renameSync(rollback, target);
+    throw e;
   }
 }
 
@@ -410,13 +452,20 @@ async function repair({ restart: doRestart = false, dir: useDir = null } = {}) {
 /* ---------------- игра ---------------- */
 function applyGameFilterFile(d = dir(), gf = config.get().zapret.gameFilter) {
   const file = path.join(d, 'utils', 'game_filter.enabled');
+  const tmp = file + '.tmp';
   const mode = gf.mode || 'off';
   try {
     ensureDir(path.dirname(file));
-    if (mode === 'off') { if (fs.existsSync(file)) fs.unlinkSync(file); return; }
+    if (mode === 'off') { if (fs.existsSync(file)) fs.unlinkSync(file); return true; }
     const body = `mode=${gameFilterModeToFlag(mode)}\r\ntcp=${gf.tcp || '1024-65535'}\r\nudp=${gf.udp || '1024-65535'}\r\n`;
-    fs.writeFileSync(file, body, 'utf8');
-  } catch (e) { log.warn('ZAPRET', `Не удалось записать game_filter.enabled: ${e.message}`); }
+    fs.writeFileSync(tmp, body, 'utf8');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    log.error('ZAPRET', `Не удалось записать game_filter.enabled: ${e.message}`);
+    throw e;
+  }
 }
 
 function readGameFilter(d = dir()) {
@@ -458,11 +507,11 @@ function ipsetState(d = dir()) {
   const backup = file + '.backup';
   let lines = 0, raw = '';
   try { raw = fs.readFileSync(file, 'utf8'); } catch (_) {}
-  lines = raw.split(/\r?\n/).filter(l => l.trim() && !l.startsWith('#')).length;
-  let mode = 'any';
-  if (lines === 0) mode = 'any';
-  else if (/203\.0\.113\.113\/32/.test(raw) || lines === 1) mode = 'none';
-  else mode = 'loaded';
+  lines = raw.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).length;
+  // Режим — настройка пользователя, а не вывод из размера файла: пустой/битый
+  // список иначе сбрасывал бы выбранное значение в интерфейсе при каждом опросе.
+  let mode = config.get().zapret.ipsetMode;
+  if (!['loaded', 'any', 'none'].includes(mode)) mode = 'loaded';
   let updated = null;
   try { updated = fs.statSync(file).mtime.toISOString(); } catch (_) {}
   return { mode, lines, updated, hasBackup: fs.existsSync(backup) };
@@ -471,27 +520,30 @@ function ipsetState(d = dir()) {
 function applyIpsetMode(d = dir(), mode = 'loaded', { silent = false } = {}) {
   const file = path.join(lists(d), 'ipset-all.txt');
   const backup = file + '.backup';
+  const tmp = file + '.tmp';
   try {
+    if (!['loaded', 'any', 'none'].includes(mode)) throw new Error('Неверный режим IPset');
     ensureDir(path.dirname(file));
-    if (mode === 'none') {
-      if (fs.existsSync(file) && fs.statSync(file).size > 0 && ipsetState(d).lines > 1) {
-        try { fs.copyFileSync(file, backup); } catch (_) {}
-      }
-      fs.writeFileSync(file, '203.0.113.113/32\n', 'utf8');
-    } else if (mode === 'any') {
-      if (fs.existsSync(file) && ipsetState(d).lines > 1) {
-        try { fs.copyFileSync(file, backup); } catch (_) {}
-      }
-      fs.writeFileSync(file, '', 'utf8');
-    } else { // loaded
-      if (fs.existsSync(backup)) {
-        try { fs.copyFileSync(backup, file); } catch (_) {}
-      }
+    const current = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+    const currentLines = current.toString('utf8').split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).length;
+    if (mode !== 'loaded' && currentLines > 1) fs.copyFileSync(file, backup);
+    let content;
+    if (mode === 'none') content = '203.0.113.113/32\n';
+    else if (mode === 'any') content = '';
+    else {
+      if (fs.existsSync(backup)) content = fs.readFileSync(backup);
+      else if (currentLines > 1) content = current;
+      else throw new Error('Резервный список IPset отсутствует. Сначала нажмите «Обновить список».');
     }
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, file);
     if (!silent) log.info('ZAPRET', `Режим IPset: ${mode}`);
+    invalidateHeavy();
     return true;
   } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
     log.error('ZAPRET', `IPset: ${e.message}`);
+    if (!silent) throw e;
     return false;
   }
 }
@@ -503,14 +555,19 @@ async function updateIpset() {
   const text = buf.toString('utf8');
   if (text.length < 1000) throw new Error('Список выглядит неполным');
   ensureDir(path.dirname(file));
-  if (fs.existsSync(file)) { try { fs.copyFileSync(file, file + '.backup'); } catch (_) {} }
-  fs.writeFileSync(file, text, 'utf8');
-  // 2.0.0 держит резервную копию рядом (ipset-all.txt.backup) — обновляем и её,
-  // иначе переключение «По списку» вернёт старый список
-  try { fs.copyFileSync(file, file + '.backup'); } catch (_) {}
+  const tmp = file + '.download';
+  fs.writeFileSync(tmp, text, 'utf8');
+  // Запасной список обновляем до переключения основного файла.
+  fs.copyFileSync(tmp, file + '.backup');
+  fs.renameSync(tmp, file);
+  // Обновление не должно менять выбранный режим IPset.
+  applyIpsetMode(dir(), config.get().zapret.ipsetMode);
+  invalidateHeavy();
   const st = ipsetState();
   log.ok('ZAPRET', `IPset обновлён: ${st.lines} записей`);
-  return st;
+  const running = (await winwsPids()).length > 0;
+  if (running) await restart();
+  return { ...st, ok: true, restarted: running };
 }
 function IPSetUrl() { return IPSET_URL; }
 
@@ -1579,30 +1636,64 @@ async function setStrategy(file) {
   }
   config.patch({ zapret: { strategy: file } });
   log.info('ZAPRET', `Выбрана стратегия ${file}`);
-  const wasRunning = (await winwsPids()).length > 0;
-  if (wasRunning) { await restart(); return { ok: true, restarted: true }; }
-  return { ok: true, restarted: false };
+  const running = (await winwsPids()).length > 0;
+  if (running) await restart();
+  return { ok: true, strategy: file, restarted: running };
 }
 
 async function setGameFilter({ mode, tcp, udp }) {
+  if (!['off', 'tcp', 'udp', 'all'].includes(mode)) throw new Error('Неверный режим игрового фильтра');
   const v = validateRanges(tcp, udp);
   if (!v.tcp) throw new Error('Неверный диапазон TCP (пример: 1024-65535,1935)');
   if (!v.udp) throw new Error('Неверный диапазон UDP');
-  config.patch({ zapret: { gameFilter: { mode, tcp, udp } } });
-  applyGameFilterFile(dir(), { mode, tcp, udp });
-  log.info('ZAPRET', `Игровой фильтр: ${mode} · TCP ${tcp} · UDP ${udp}`);
-  const running = (await winwsPids()).length > 0;
-  if (running) await restart();
-  return { ok: true, restarted: running };
+  const d = dir();
+  const file = path.join(d, 'utils', 'game_filter.enabled');
+  const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  const old = config.get().zapret.gameFilter;
+  try {
+    applyGameFilterFile(d, { mode, tcp, udp });
+    config.patch({ zapret: { gameFilter: { mode, tcp, udp } } });
+    log.info('ZAPRET', `Игровой фильтр: ${mode} · TCP ${tcp} · UDP ${udp}`);
+    const running = (await winwsPids()).length > 0;
+    if (running) await restart();
+    return { ok: true, restarted: running };
+  } catch (e) {
+    try {
+      if (before === null) fs.rmSync(file, { force: true });
+      else fs.writeFileSync(file, before);
+      config.patch({ zapret: { gameFilter: old } });
+    } catch (rollbackError) { log.error('ZAPRET', `Откат игрового фильтра не удался: ${rollbackError.message}`); }
+    throw e;
+  }
 }
 
 async function setIpsetMode(mode) {
   if (!['loaded', 'any', 'none'].includes(mode)) throw new Error('Неверный режим IPset');
-  config.patch({ zapret: { ipsetMode: mode } });
-  applyIpsetMode(dir(), mode);
-  const running = (await winwsPids()).length > 0;
-  if (running) await restart();
-  return { ok: true, mode, restarted: running };
+  const d = dir();
+  if (!valid(d)) throw new Error('Сначала установите Zapret в разделе «Обновления».');
+  const file = path.join(lists(d), 'ipset-all.txt');
+  const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  const oldMode = config.get().zapret.ipsetMode;
+  // Не сохраняем выбор, пока файл не переключён. При ошибке и интерфейс, и
+  // настройки остаются на прежнем значении вместо ложного «успеха».
+  applyIpsetMode(d, mode);
+  try {
+    config.patch({ zapret: { ipsetMode: mode } });
+    invalidateHeavy();
+    const running = (await winwsPids()).length > 0;
+    if (running) await restart();
+    return { ok: true, mode, restarted: running };
+  } catch (e) {
+    try {
+      if (before === null) fs.rmSync(file, { force: true });
+      else fs.writeFileSync(file, before);
+      config.patch({ zapret: { ipsetMode: oldMode } });
+      invalidateHeavy();
+    } catch (rollbackError) {
+      log.error('ZAPRET', `Откат режима IPset не удался: ${rollbackError.message}`);
+    }
+    throw e;
+  }
 }
 
 function toggleCheckUpdates(on) {
@@ -1637,6 +1728,7 @@ module.exports = {
   heavyStats, invalidateHeavy,
   install, start, stop, restart, status, setStrategy, setGameFilter, setIpsetMode,
   applyGameFilterFile, readGameFilter, ipsetState, applyIpsetMode, updateIpset, updateHosts,
+  commitStagedInstall,
   readList, writeList, listInfo, LIST_FILES, installService, removeService,
   clearDiscordCache, diagnostics, toggleCheckUpdates, detectExisting, validateRanges,
   parseBatArgs, syncUserLists, waitForPids, ensureUserLists, copyDir, repair, listsOk, referencedLists, invalidateListRefs, fillLists, listNeedsFill,

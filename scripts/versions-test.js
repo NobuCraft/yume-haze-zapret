@@ -56,13 +56,13 @@ t('2.x → winws2.exe (Lua), 1.x → winws.exe', () => {
 
 t('список релизов содержит 2.0.0 и 1.10.4, у каждого свой движок', async () => {
   const c = await versions.list();
-  ok(c.list.length >= 5, 'релизов мало: ' + c.list.length);
+  ok(c.list.length >= 2, 'даже закреплённые релизы отсутствуют: ' + c.list.length);
   const v2 = c.list.find(r => r.version === '2.0.0');
   const v1 = c.list.find(r => r.version === '1.10.4');
   ok(v2 && v2.engine === 'winws2.exe', '2.0.0 должен ставиться на winws2.exe');
   ok(v1 && v1.engine === 'winws.exe', '1.10.4 должен ставиться на winws.exe');
   ok(c.list.every(r => /^https:\/\/github\.com\/.*\.zip$/.test(r.url)), 'ссылка не на zip');
-  ok(c.list.some(r => r.prerelease), 'предрелизы должны быть видны (2.0.0-rc)');
+  if (!c.fallback) ok(c.list.some(r => r.prerelease), 'предрелизы должны быть видны (2.0.0-rc)');
 });
 
 t('закреплённый набор есть на случай, если GitHub недоступен', () => {

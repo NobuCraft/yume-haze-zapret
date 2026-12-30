@@ -90,6 +90,7 @@ function httpGet(url, { timeout = 30000, redirects = 6, headers = {} } = {}) {
   });
 }
 
+/** @param {string} url @param {string} dest @param {{ onProgress?: (pct: number, bytes: number, url?: string) => void, useMirror?: boolean }} [options] */
 async function downloadWithMirrors(url, dest, { onProgress, useMirror = true } = {}) {
   const candidates = useMirror ? MIRRORS.map(f => f(url)) : [url];
   let lastErr;

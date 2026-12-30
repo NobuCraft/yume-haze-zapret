@@ -84,7 +84,7 @@ let S = { zapret: null, tg: null, settings: null, logs: [], update: 0 };
 let lastTest = null;         // последний быстрый тест
 let testRunning = false;
 let pickState = { selected: new Set(), results: [], running: false };
-let ui = { page: 'overview', sfilter: 'all', listKind: 'user', logFilter: { source: 'all', q: '' }, pmode: 'fast', channel: 'stable', editList: {}, showSecret: false, tgPings: [] };
+let ui = { page: 'overview', sfilter: 'all', listKind: 'user', logFilter: { source: 'all', q: '' }, pmode: 'fast', channel: 'stable', editList: {}, showSecret: false, tgPings: [], gameDirty: false, ipsetBusy: false };
 
 /* ---------------- тосты ---------------- */
 function toast(title, body = '', kind = 'ok', ms = 4200) {
@@ -161,7 +161,7 @@ function setTab(spec) {
   if (group === 't' && name === 'pick') renderPickList();
 }
 
-document.addEventListener('click', e => {
+document.addEventListener('click', async e => {
   const navBtn = e.target.closest('[data-go]');
   if (navBtn) {
     go(navBtn.dataset.go, { tab: navBtn.dataset.tabgo });
@@ -190,6 +190,26 @@ document.addEventListener('click', e => {
   const opt = e.target.closest('.opt');
   if (opt) {
     const wrap = opt.closest('[data-opts]');
+    if (wrap.dataset.opts === 'ipset') {
+      if (ui.ipsetBusy || opt.classList.contains('on')) return;
+      const previous = $('.opt.on', wrap);
+      ui.ipsetBusy = true;
+      $$('button', wrap).forEach(b => { b.disabled = true; });
+      try {
+        const r = await api.zapret.setIpset(opt.dataset.v);
+        if (!r || !r.ok) throw new Error((r && r.error) || 'Не удалось применить режим IPset');
+        $$('.opt', wrap).forEach(o => o.classList.toggle('on', o === opt));
+        toast('Режим IPset применён', r.restarted ? 'Zapret перезапущен' : 'Применится при следующем запуске');
+        await loadState();
+      } catch (err) {
+        if (previous) previous.classList.add('on');
+        toast('Не удалось изменить IPset', err.message, 'err', 7000);
+      } finally {
+        ui.ipsetBusy = false;
+        $$('button', wrap).forEach(b => { b.disabled = false; });
+      }
+      return;
+    }
     $$('.opt', wrap).forEach(o => o.classList.toggle('on', o === opt));
     if (wrap.dataset.opts === 'game') updateGameNote();
     return;
@@ -213,10 +233,13 @@ document.addEventListener('click', e => {
   }
   const sw = e.target.closest('.sw');
   if (sw) {
-    $$('.sw').forEach(b => b.classList.toggle('on', b === sw));
+    const oldAccent = (S.settings && S.settings.app.accent) || ['#b9a2ff', '#ff9fcb'];
     const [a1, a2] = sw.dataset.a.split(',');
+    $$('.sw').forEach(b => b.classList.toggle('on', b === sw));
     applyAccent(a1, a2);
-    api.patchSettings({ app: { accent: [a1, a2] } });
+    const r = await api.patchSettings({ app: { accent: [a1, a2] } });
+    if (r && r.ok) { S.settings = r.settings; }
+    else { applyAccent(...oldAccent); syncSettingsUI(); toast('Не удалось сохранить тему', (r && r.error) || 'Попробуй ещё раз', 'err'); }
     return;
   }
   const tgl = e.target.closest('[data-tgl]');
@@ -234,7 +257,27 @@ function onSeg(name, v) {
   if (name === 'list') { ui.listKind = v; loadList(v); }
   if (name === 'logf') { ui.logFilter.source = v; renderLogs(); }
   if (name === 'pmode') { ui.pmode = v; }
-  if (name === 'channel') { ui.channel = v; }
+  if (name === 'channel') { setUpdateChannel(v); }
+}
+
+async function setUpdateChannel(v) {
+  if (!['stable', 'beta'].includes(v)) return;
+  if (v === 'beta' && S.settings && S.settings.app.canaryEnabled === false) {
+    $$('[data-seg="channel"] button').forEach(b => b.classList.toggle('on', b.dataset.v === 'stable'));
+    toast('Canary отключён флагом', 'Включите «Разрешить beta/canary» в настройках обновлений.', 'warn');
+    return;
+  }
+  const old = (S.settings && S.settings.app.updateChannel) || 'stable';
+  const r = await api.patchSettings({ app: { updateChannel: v } });
+  if (!r || !r.ok) {
+    $$('[data-seg="channel"] button').forEach(b => b.classList.toggle('on', b.dataset.v === old));
+    toast('Не удалось сохранить канал обновлений', (r && r.error) || '', 'err');
+    return;
+  }
+  S.settings = r.settings; ui.channel = v;
+  const checked = await api.updates.check(true);
+  if (checked && checked.ok) renderUpdates(checked.info);
+  toast(v === 'beta' ? 'Canary-канал включён' : 'Стабильный канал включён', v === 'beta' ? 'Проверяются предварительные релизы; можно вернуться на stable.' : 'Предварительные версии больше не предлагаются.');
 }
 
 $('#stratSearch').addEventListener('input', renderStrategies);
@@ -283,18 +326,27 @@ async function toggleSetting(btn) {
   if (!payload[sec]) payload[sec] = {};
   payload[sec][key] = next;
   const r = await api.patchSettings(payload);
-  if (r.ok) S.settings = r.settings;
-  if (path === 'zapret.checkUpdates') {
-    await api.zapret.checkUpdates(next);
-    toast(next ? 'Автообновление списков включено' : 'Автообновление списков выключено', 'utils\\check_updates.enabled');
-  }
-  if (path === 'app.animations') document.documentElement.dataset.anim = next ? '' : 'off';
+  if (r && r.ok) {
+    S.settings = r.settings;
+    if (path === 'app.canaryEnabled' && !next && S.settings.app.updateChannel === 'beta') {
+      const fallback = await api.patchSettings({ app: { updateChannel: 'stable' } });
+      if (fallback && fallback.ok) S.settings = fallback.settings;
+    }
+    if (path === 'zapret.checkUpdates') {
+      const action = await api.zapret.checkUpdates(next);
+      if (action && action.ok === false) { toast('Настройка сохранена, но файл Zapret не изменён', action.error, 'warn'); }
+      else toast(next ? 'Автообновление списков включено' : 'Автообновление списков выключено', 'utils\\check_updates.enabled');
+    }
+    if (path === 'app.animations') document.documentElement.dataset.anim = next ? '' : 'off';
+  } else toast('Не удалось сохранить настройку', (r && r.error) || 'Попробуй ещё раз', 'err');
   syncSettingsUI();
 }
 
 function syncSettingsUI() {
   if (!S.settings) return;
   $$('[data-tgl]').forEach(b => b.classList.toggle('on', !!getPath(S.settings, b.dataset.tgl)));
+  const updateChannel = S.settings.app.canaryEnabled === false ? 'stable' : (S.settings.app.updateChannel || 'stable');
+  $$('[data-seg="channel"] button').forEach(b => { b.classList.toggle('on', b.dataset.v === updateChannel); b.disabled = b.dataset.v === 'beta' && S.settings.app.canaryEnabled === false; });
   const accent = (S.settings.app.accent || []).join(',');
   $$('.sw').forEach(b => b.classList.toggle('on', b.dataset.a.replace(/\s/g, '') === accent));
   document.documentElement.dataset.anim = S.settings.app.animations ? '' : 'off';
@@ -613,13 +665,15 @@ async function doAction(name, btn) {
       break;
     }
     case 'applyGame': {
-      const mode = $('[data-opts="game"] .opt.on');
-      const gf = { mode: mode ? mode.dataset.v : 'off', tcp: $('#gTcp').value.trim(), udp: $('#gUdp').value.trim() };
-      const r = await withBtn(btn, () => api.zapret.setGameFilter(gf));
-      if (r.ok) toast('Игровой фильтр применён', r.restarted ? 'Zapret перезапущен' : 'Применится при запуске Zapret');
-      else toast('Проверьте диапазоны', r.error, 'err', 7000);
-      loadState();
-      break;
+  const mode = $('[data-opts="game"] .opt.on');
+  const gf = { mode: mode ? mode.dataset.v : 'off', tcp: $('#gTcp').value.trim(), udp: $('#gUdp').value.trim() };
+  const r = await withBtn(btn, () => api.zapret.setGameFilter(gf));
+  if (r.ok) {
+    ui.gameDirty = false; delete _gTcp.dataset.dirty; delete _gUdp.dataset.dirty;
+    toast('Игровой фильтр применён', r.restarted ? 'Zapret перезапущен' : 'Применится при запуске Zapret');
+    await loadState();
+  } else toast('Проверьте диапазоны', r.error, 'err', 7000);
+  break;
     }
     case 'updIpset': {
       const r = await withBtn(btn, () => api.zapret.updateIpset());
@@ -959,7 +1013,7 @@ function renderOverviewInner(z, t) {
     _zStratKv.textContent = strategyName(z.strategy);
     _ipCount.textContent = z.ipset ? z.ipset.lines.toLocaleString('ru-RU') : '—';
     _ipDate.textContent = z.ipset && z.ipset.updated ? new Date(z.ipset.updated).toLocaleDateString('ru-RU') : '—';
-    $$('[data-opts="game"] .opt').forEach(o => o.classList.toggle('on', o.dataset.v === (z.gameFilter.mode === 'off' ? 'off' : z.gameFilter.mode)));
+    if (!ui.gameDirty) $$('[data-opts="game"] .opt').forEach(o => o.classList.toggle('on', o.dataset.v === (z.gameFilter.mode === 'off' ? 'off' : z.gameFilter.mode)));
     $$('[data-opts="ipset"] .opt').forEach(o => o.classList.toggle('on', o.dataset.v === z.ipset.mode));
     if (document.activeElement !== $('#gTcp') && !_gTcp.dataset.dirty) _gTcp.value = z.gameFilter.tcp;
     if (document.activeElement !== $('#gUdp') && !_gUdp.dataset.dirty) _gUdp.value = z.gameFilter.udp;
@@ -1062,6 +1116,7 @@ async function loadList(kind) {
 }
 
 function updateGameNote() {
+  ui.gameDirty = true;
   const mode = $('[data-opts="game"] .opt.on');
   const m = mode ? mode.dataset.v : 'off';
   $('#gTcp').dataset.dirty = '1';
