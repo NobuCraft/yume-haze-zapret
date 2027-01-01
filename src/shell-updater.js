@@ -374,9 +374,13 @@ async function install(options = {}) {
   const workDir = options.workDir || path.join(paths().temp, 'shell-update', `${Date.now()}`);
   ensureDir(workDir);
   const payloadPath = path.join(workDir, path.basename(payloadAsset.name));
-  const download = options.downloadFile || ((url, dest, opts) => downloadWithMirrors(url, dest, { ...opts, useMirror: false }));
+  const download = options.downloadFile || ((url, dest, opts) => {
+    let useMirror = true;
+    try { useMirror = config.get().app.useMirror !== false; } catch (_) {}
+    return downloadWithMirrors(url, dest, { ...opts, useMirror });
+  });
   progress(options, 'download', 5, { version: targetVersion });
-  await download(payloadAsset.browser_download_url, payloadPath, { onProgress: p => progress(options, 'download', 5 + Math.round((p.percent || 0) * 0.75)) });
+  await download(payloadAsset.browser_download_url, payloadPath, { onProgress: (pct) => progress(options, 'download', 5 + Math.round((pct || 0) * 75)) });
   const actual = sha256File(payloadPath);
   if (actual.toLowerCase() !== expected) {
     const e = new Error(`SHA-256 не совпал с подписанным манифестом: ожидался ${expected}, получен ${actual}`); e.code = 'HASH_MISMATCH'; throw e;
