@@ -690,6 +690,7 @@ const ERR_MAP = [
   [/number of filters/i, 'Слишком много фильтров: другая копия Zapret уже работает.'],
   [/already running|уже запущен/i, 'winws.exe уже запущен.'],
   [/wrong parameter|unknown option|invalid argument|неверный параметр/i, 'Стратегия содержит недопустимый параметр для этой версии winws.exe.'],
+  [/desync function .* does not exist|lua-desync.*does not exist|function .* does not exist/i, 'Стратегия ссылается на Lua-функцию, которой нет в установленных скриптах Zapret. Переустановите Zapret и выберите стратегию, соответствующую версии движка.'],
   [/error opening filter|filter.*error/i, 'Не удалось установить фильтр WinDivert (конфликт с другим обходом).'],
   [/0x[0-9a-f]{8}/i, 'winws.exe вернул системную ошибку.']
 ];
@@ -701,7 +702,8 @@ const EXIT_CODES = {
   577: 'Цифровая подпись драйвера не принята системой (577). Обновите Windows или переустановите Zapret.',
   2: 'Файл драйвера или .bin не найден (ошибка 2) — переустановите Zapret.',
   5: 'Отказано в доступе (5) — запустите программу от имени администратора.',
-  3221225477: 'winws.exe аварийно завершился (нарушение доступа) — чаще всего кривой драйвер или несовместимая стратегия.'
+  87: 'winws завершился с кодом 87 (неверный параметр). Чаще всего это несовместимость стратегии и движка: стратегия использует --lua-desync для функции, которой нет в установленных Lua-скриптах. Переустановите Zapret и выберите стратегию, соответствующую версии.',
+  3221225477: 'winws аварийно завершился (нарушение доступа) — чаще всего кривой драйвер или несовместимая стратегия.'
 };
 
 function explainExit(code) {
@@ -763,8 +765,8 @@ async function spawnWinws(file, { wait = 9000 } = {}) {
     if (pids.length) break;
     if (exitCode !== null) break;   // процесс уже упал — ждать нечего
   }
-  if (out.trim()) log.tech('ZAPRET', 'вывод winws.exe: ' + out.trim().slice(0, 1500));
-  if (!pids.length && exitCode !== null) log.tech('ZAPRET', `winws.exe завершился с кодом ${exitCode}`);
+  if (out.trim()) log.tech('ZAPRET', `вывод ${engineName()}: ` + out.trim().slice(0, 1500));
+  if (!pids.length && exitCode !== null) log.tech('ZAPRET', `${engineName()} завершился с кодом ${exitCode}`);
 
   lastRun = { code: exitCode, output: out.trim(), strategy: file, pids, at: Date.now() };
   return { ok: pids.length > 0, pids, code: exitCode, output: out.trim() };
@@ -1035,7 +1037,7 @@ async function start({ force = false } = {}) {
     const again = await spawnWinws(file, { wait: 9000 });
     if (again.ok) {
       startedAt = Date.now();
-      log.ok('ZAPRET', `winws.exe запущен со второй попытки (PID ${again.pids.join(', ')}), стратегия ${file}`);
+      log.ok('ZAPRET', `${engineName()} запущен со второй попытки (PID ${again.pids.join(', ')}), стратегия ${file}`);
       return { ok: true, pids: again.pids };
     }
     run = again;
@@ -1050,9 +1052,9 @@ async function start({ force = false } = {}) {
     const drvHint = driverMissingHint(drv);
     const hint = outHint || codeHint || drvHint;
     const human = hint ||
-      (run.code !== null ? `winws.exe завершился с кодом ${run.code}` : 'winws.exe не появился за 9 секунд');
+      (run.code !== null ? `${engineName()} завершился с кодом ${run.code}` : `${engineName()} не появился за 9 секунд`);
     log.error('ZAPRET', human);
-    if (run.output) log.tech('ZAPRET', 'ответ winws.exe: ' + run.output.slice(0, 300));
+    if (run.output) log.tech('ZAPRET', `ответ ${engineName()}: ` + run.output.slice(0, 300));
     const drvInfo = { service: drv };
     const blocked = !outHint && !codeHint ? driverBlockedReason(drvInfo) : null;
     if (blocked) log.warn('ZAPRET', 'Драйвер недоступен: ' + blocked + ' Можно попробовать режим службы (кнопка «Через службу Windows»).');
@@ -1069,7 +1071,7 @@ async function start({ force = false } = {}) {
   }
   const pids = run.pids;
   startedAt = Date.now();
-  log.ok('ZAPRET', `winws.exe запущен (PID ${pids.join(', ')}), стратегия ${file}`);
+  log.ok('ZAPRET', `${engineName()} запущен (PID ${pids.join(', ')}), стратегия ${file}`);
   return { ok: true, pids };
 }
 
@@ -1190,12 +1192,13 @@ function readServiceVars(d) {
   if (mode && mode !== 'disabled' && selected) {
     vars.YoutubeWSActions = selected.actions || '';
     vars.YoutubeWSExtra = selected.extra || '';
-    vars.YoutubeWSOptions = `--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"${path.join(d, 'lua', 'wssize-retry.lua')}"`
+    vars.YoutubeWSOptions = `--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"${path.join(d, 'lua', 'wssize-compensate.lua')}" --lua-init=@"${path.join(d, 'lua', 'wssize-retry.lua')}"`
       + (vars.YoutubeWSExtra ? ' ' + vars.YoutubeWSExtra : '');
     vars.YoutubeWSProfile = [
       '--name=GooglevideoWS', '--filter-tcp=443', '--hostlist-domains=googlevideo.com',
-      '--payload=all', '--lua-desync=wssize_first_retry',
-      '--lua-desync=wssize_fixer:wsize=1:scale=1', '--payload=tls_client_hello',
+      '--payload=all', '--in-range=-s1', '--lua-desync=wssize_first_retry',
+      '--lua-desync=wssize_compensate', '--in-range=x', '--lua-desync=wssize:wsize=1:scale=1',
+      '--payload=tls_client_hello',
       vars.YoutubeWSActions || '', '--new'
     ].filter(Boolean).join(' ');
   }
