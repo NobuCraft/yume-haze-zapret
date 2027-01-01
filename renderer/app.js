@@ -84,7 +84,10 @@ let S = { zapret: null, tg: null, settings: null, logs: [], update: 0, shellUpda
 let lastTest = null;         // последний быстрый тест
 let testRunning = false;
 let pickState = { selected: new Set(), results: [], running: false };
-let ui = { page: 'overview', sfilter: 'all', listKind: 'user', logFilter: { source: 'all', q: '' }, pmode: 'fast', channel: 'stable', editList: {}, showSecret: false, tgPings: [], gameDirty: false, ipsetBusy: false };
+let ui = { page: 'overview', sfilter: 'all', listKind: 'user', logFilter: { source: 'all', q: '' }, pmode: 'fast', channel: 'stable', editList: {}, showSecret: false, tgPings: [], gameDirty: false, ipsetBusy: false, youtubeDirty: false, youtubeMode: null, activeFakesDirty: false, paletteTarget: 'bg' };
+let backgroundPhotoData = '';
+let backgroundPhotoPath = '';
+let backgroundPhotoLoaded = false;
 
 YHCustomization.mount();
 
@@ -159,11 +162,20 @@ function setTab(spec) {
   $$(`.pane[data-group="${group}"]`).forEach(p => p.classList.toggle('on', p.dataset.pane === name));
   if (group === 'z' && name === 'lists') loadList(ui.listKind);
   if (group === 'z' && name === 'driver') renderDriver();
+  if (group === 'z' && name === 'youtube') renderYoutube();
+  if (group === 'z' && name === 'fakes') renderActiveFakes();
   if (group === 't' && name === 'hist') loadHistory();
   if (group === 't' && name === 'pick') renderPickList();
 }
 
 document.addEventListener('click', async e => {
+  const paletteInput = e.target.closest('[data-palette-color]');
+  if (paletteInput) ui.paletteTarget = paletteInput.dataset.paletteColor;
+  const paletteSwatch = e.target.closest('[data-palette-swatch]');
+  if (paletteSwatch) {
+    await savePaletteColor(ui.paletteTarget || 'bg', paletteSwatch.dataset.paletteSwatch);
+    return;
+  }
   const themePreset = e.target.closest('[data-theme-preset]');
   if (themePreset) { await chooseThemePreset(themePreset.dataset.themePreset); return; }
   const navBtn = e.target.closest('[data-go]');
@@ -194,6 +206,13 @@ document.addEventListener('click', async e => {
   const opt = e.target.closest('.opt');
   if (opt) {
     const wrap = opt.closest('[data-opts]');
+    if (wrap.dataset.opts === 'youtube') {
+      ui.youtubeMode = opt.dataset.v;
+      ui.youtubeDirty = true;
+      $$('.opt', wrap).forEach(o => o.classList.toggle('on', o === opt));
+      updateYoutubeNote();
+      return;
+    }
     if (wrap.dataset.opts === 'ipset') {
       if (ui.ipsetBusy || opt.classList.contains('on')) return;
       const previous = $('.opt.on', wrap);
@@ -239,7 +258,7 @@ document.addEventListener('click', async e => {
   if (sw) {
     const oldAccent = (S.settings && S.settings.app.accent) || ['#b9a2ff', '#ff9fcb'];
     const [a1, a2] = sw.dataset.a.split(',');
-    $$('.sw').forEach(b => b.classList.toggle('on', b === sw));
+    $$('.sw[data-a]').forEach(b => b.classList.toggle('on', b === sw));
     applyAccent(a1, a2);
     const r = await api.patchSettings({ app: { accent: [a1, a2] } });
     if (r && r.ok) { S.settings = r.settings; syncSettingsUI(); }
@@ -295,18 +314,28 @@ $('#listArea').addEventListener('input', () => {
 });
 
 document.addEventListener('change', async e => {
+  const paletteColor = e.target.closest('[data-palette-color]');
+  if (paletteColor) { await savePaletteColor(paletteColor.dataset.paletteColor, paletteColor.value); return; }
+  const activeFake = e.target.closest('[data-active-fake]');
+  if (activeFake) { ui.activeFakesDirty = true; return; }
   const select = e.target.closest('[data-custom-select]');
   if (select) { await updateCustomization(select.dataset.customSelect, select.value); return; }
   if (e.target.closest('[data-custom-color]')) await saveAccentFromInputs();
 });
 document.addEventListener('input', e => {
+  const palette = e.target.closest('[data-palette-color]');
+  if (palette && S.settings) {
+    const c = S.settings.app.customization;
+    const colors = YHCustomization.resolvePalette(c);
+    colors[palette.dataset.paletteColor] = palette.value;
+    const preview = { ...S.settings, app: { ...S.settings.app, customization: { ...c, theme: 'custom', palette: colors } } };
+    YHCustomization.apply(preview, backgroundPhotoData);
+    return;
+  }
   const color = e.target.closest('[data-custom-color]');
   if (!color || !S.settings) return;
   const a1 = $('[data-custom-color="a1"]'), a2 = $('[data-custom-color="a2"]');
-  if (a1 && a2) {
-    document.documentElement.style.setProperty('--a1', a1.value);
-    document.documentElement.style.setProperty('--a2', a2.value);
-  }
+  if (a1 && a2) applyAccent(a1.value, a2.value);
 });
 
 $('#orbBtn').addEventListener('click', async () => {
@@ -369,8 +398,31 @@ async function toggleSetting(btn) {
 
 function applyCustomization() {
   if (!S.settings) return;
-  YHCustomization.apply(S.settings);
+  YHCustomization.apply(S.settings, backgroundPhotoData);
   YHCustomization.sync(S.settings);
+  const c = S.settings.app.customization || {};
+  const name = $('#backgroundPhotoName');
+  if (name) name.textContent = c.photoPath
+    ? `Текущий файл: ${String(c.photoPath).split(/[\\\\/]/).pop()}`
+    : 'Файл сохранится в данных приложения';
+}
+
+async function refreshBackgroundPhoto() {
+  if (!S.settings) return;
+  const c = S.settings.app.customization || {};
+  const file = c.photoPath || '';
+  if (file === backgroundPhotoPath && backgroundPhotoLoaded) { applyCustomization(); return; }
+  backgroundPhotoPath = file;
+  backgroundPhotoData = '';
+  backgroundPhotoLoaded = false;
+  if (c.background === 'photo' && file && typeof api.backgroundPhoto === 'function') {
+    try {
+      const r = await api.backgroundPhoto();
+      if (r && r.ok && r.dataUrl && backgroundPhotoPath === file) backgroundPhotoData = r.dataUrl;
+    } catch (_) {}
+  }
+  backgroundPhotoLoaded = true;
+  applyCustomization();
 }
 
 async function saveCustomization(patch) {
@@ -379,6 +431,7 @@ async function saveCustomization(patch) {
   if (r && r.ok) {
     S.settings = r.settings;
     syncSettingsUI();
+    refreshBackgroundPhoto();
     return true;
   }
   syncSettingsUI();
@@ -389,7 +442,7 @@ async function saveCustomization(patch) {
 async function chooseThemePreset(id) {
   const theme = YHCustomization.THEMES[id];
   if (!theme) return;
-  const saved = await saveCustomization({ customization: { theme: id }, accent: [theme.a1, theme.a2] });
+  const saved = await saveCustomization({ customization: { theme: id, palette: YHCustomization.paletteForTheme(id), density: 'compact', radius: 'round' }, accent: [theme.a1, theme.a2] });
   if (saved) toast('Тема применена', theme.label);
 }
 
@@ -397,6 +450,15 @@ async function updateCustomization(key, value) {
   if (!key || value == null) return;
   const saved = await saveCustomization({ customization: { [key]: value } });
   if (saved) toast('Оформление обновлено', key);
+}
+
+async function savePaletteColor(key, value) {
+  if (!S.settings || !YHCustomization.PALETTE_FIELDS.includes(key) || !value) return;
+  const c = S.settings.app.customization || {};
+  const palette = YHCustomization.resolvePalette(c);
+  palette[key] = value;
+  const saved = await saveCustomization({ customization: { theme: 'custom', palette, density: 'compact', radius: 'round' } });
+  if (saved) toast('Палитра сохранена', 'Цвет применён ко всему интерфейсу');
 }
 
 async function saveAccentFromInputs() {
@@ -415,7 +477,9 @@ async function resetCustomization() {
   const r = await api.resetSettings('customization');
   if (r && r.ok) {
     S.settings = r.settings;
+    backgroundPhotoLoaded = false;
     syncSettingsUI();
+    refreshBackgroundPhoto();
     toast('Оформление сброшено', 'Вернулись значения по умолчанию');
   } else toast('Не удалось сбросить оформление', (r && r.error) || '', 'err');
 }
@@ -426,13 +490,29 @@ function syncSettingsUI() {
   const updateChannel = S.settings.app.canaryEnabled === false ? 'stable' : (S.settings.app.updateChannel || 'stable');
   $$('[data-seg="channel"] button').forEach(b => { b.classList.toggle('on', b.dataset.v === updateChannel); b.disabled = b.dataset.v === 'beta' && S.settings.app.canaryEnabled === false; });
   const accent = (S.settings.app.accent || []).join(',');
-  $$('.sw').forEach(b => b.classList.toggle('on', b.dataset.a.replace(/\s/g, '') === accent));
+  $$('.sw[data-a]').forEach(b => b.classList.toggle('on', b.dataset.a.replace(/\s/g, '') === accent));
   applyCustomization();
 }
 
 function applyAccent(a1, a2) {
-  document.documentElement.style.setProperty('--a1', a1);
-  document.documentElement.style.setProperty('--a2', a2);
+  const normalize = value => {
+    let h = String(value || '').replace('#', '');
+    if (/^[0-9a-f]{3}$/i.test(h)) h = h.split('').map(c => c + c).join('');
+    return /^[0-9a-f]{6}$/i.test(h) ? '#' + h.toLowerCase() : '#b9a2ff';
+  };
+  const first = normalize(a1), second = normalize(a2);
+  const rgb = value => {
+    const n = parseInt(value.slice(1), 16);
+    return `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
+  };
+  const n = parseInt(first.slice(1), 16);
+  const luminance = ((n >> 16) & 255) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114;
+  const root = document.documentElement.style;
+  root.setProperty('--button-a1', first);
+  root.setProperty('--button-a2', second);
+  root.setProperty('--button-a1-rgb', rgb(first));
+  root.setProperty('--button-a2-rgb', rgb(second));
+  root.setProperty('--accent-text', luminance / 1000 > 155 ? '#151022' : '#ffffff');
 }
 
 /* ---------------- действия ---------------- */
@@ -781,6 +861,38 @@ async function doAction(name, btn) {
   } else toast('Проверьте диапазоны', r.error, 'err', 7000);
   break;
     }
+    case 'applyYoutube': {
+      const selected = $('[data-opts="youtube"] .opt.on');
+      const mode = selected ? selected.dataset.v : 'ws-disorder';
+      const r = await withBtn(btn, () => api.zapret.setYoutubeWs(mode));
+      const res = await handleAdminResult(r, { action: 'zapret' });
+      if (res && res.ok) {
+        ui.youtubeDirty = false; ui.youtubeMode = null;
+        toast('YouTube WS применён', res.restarted ? 'Zapret перезапущен' : 'Режим сохранён, применится при следующем запуске');
+      } else toast('Не удалось применить YouTube WS', (res && res.error) || 'Проверьте установленную версию Zapret', 'err', 9000);
+      await loadState();
+      break;
+    }
+    case 'applyActiveFakes': {
+      const files = { discord: $('#activeDiscord').value, game: $('#activeGame').value };
+      const r = await withBtn(btn, () => api.zapret.setActiveFakes(files));
+      const res = await handleAdminResult(r, { action: 'zapret' });
+      if (res && res.ok) {
+        ui.activeFakesDirty = false;
+        toast('Active Fakes заменены', res.restarted ? 'Zapret перезапущен' : 'Файлы сохранены, применятся при следующем запуске');
+      } else toast('Не удалось заменить Active Fakes', (res && res.error) || 'Проверьте папку bin\\ Zapret', 'err', 9000);
+      await loadState();
+      break;
+    }
+    case 'restoreActiveFakes': {
+      const r = await withBtn(btn, () => api.zapret.restoreActiveFakes());
+      if (r && r.ok) {
+        ui.activeFakesDirty = false;
+        toast('Исходные Active Fakes восстановлены', r.restarted ? 'Zapret перезапущен' : 'Резервные копии не найдены');
+      } else toast('Не удалось восстановить фейки', (r && r.error) || 'Резервные копии не найдены', 'err', 8000);
+      await loadState();
+      break;
+    }
     case 'updIpset': {
       const r = await withBtn(btn, () => api.zapret.updateIpset());
       if (r.ok) toast('IPset обновлён', `${r.lines} записей`);
@@ -844,6 +956,20 @@ async function doAction(name, btn) {
     }
 
     /* --- оформление --- */
+    case 'pickBackground': {
+      const r = await withBtn(btn, () => api.pickBackground());
+      if (!r || !r.ok) toast('Не удалось выбрать фотографию', (r && r.error) || 'Попробуйте ещё раз', 'err');
+      else if (!r.canceled) {
+        backgroundPhotoPath = r.path || (r.settings && r.settings.app.customization.photoPath) || '';
+        backgroundPhotoData = r.dataUrl || '';
+        backgroundPhotoLoaded = true;
+        if (r.settings) S.settings = r.settings;
+        applyCustomization();
+        syncSettingsUI();
+        toast('Фон обновлён', 'Собственная фотография сохранена');
+      }
+      break;
+    }
     case 'randomTheme': await randomTheme(); break;
     case 'resetCustomization': await resetCustomization(); break;
 
@@ -1181,7 +1307,7 @@ function renderOverviewInner(z, t) {
   } }, 'страница TG');
   // Раньше здесь на КАЖДОМ тике (раз в 4 с) перерисовывался список из 22 стратегий
   // и таблица дата-центров — даже когда эти страницы не открыты.
-  if (ui.page === 'zapret') { renderStrategies(); }
+  if (ui.page === 'zapret') { renderStrategies(); renderYoutube(); renderActiveFakes(); }
   if (ui.page === 'tg') { renderDc(); }
   if (ui.page === 'updates') renderUpdates(null);
   if (ui.page === 'console') renderLogs();
@@ -1257,6 +1383,59 @@ function updateGameNote() {
   $('#gameNote').textContent = m === 'off'
     ? 'Игровой фильтр выключен — обход только для веб-трафика (80/443)'
     : `Будут добавлены порты TCP ${$('#gTcp').value} и UDP ${$('#gUdp').value} поверх стандартных`;
+}
+
+/* ---------------- YouTube WS и active fakes ---------------- */
+function renderYoutube() {
+  const info = S.zapret && S.zapret.youtubeWs;
+  if (!info) return;
+  if (!ui.youtubeDirty) ui.youtubeMode = info.mode;
+  $$('[data-opts="youtube"] .opt').forEach(o => o.classList.toggle('on', o.dataset.v === ui.youtubeMode));
+  updateYoutubeNote();
+}
+
+function updateYoutubeNote() {
+  const note = $('#youtubeNote');
+  if (!note) return;
+  const info = S.zapret && S.zapret.youtubeWs;
+  const supported = !!(info && info.supported);
+  const mode = ui.youtubeMode || (info && info.mode) || 'ws-disorder';
+  note.textContent = supported
+    ? `Выбран режим ${mode}. После применения стратегия перезапустится, если работает.`
+    : 'YouTube WS доступен только для установленного Zapret 2.x с winws2.exe и Lua.';
+  const button = $('[data-act="applyYoutube"]');
+  if (button) button.disabled = !supported;
+}
+
+function renderActiveFakes() {
+  const af = S.zapret && S.zapret.activeFakes;
+  if (!af) return;
+  const info = $('#activeFakesInfo');
+  if (info) info.textContent = !af.supported
+    ? 'Папка bin\\ не найдена. Сначала установите Zapret 2.x.'
+    : af.hasFiles
+      ? `Доступно .bin файлов: ${af.files.length}. Текущий фейк определяется по SHA-256.`
+      : 'В папке bin\\ нет обычных .bin файлов для замены.';
+  for (const [kind, id, labelId] of [['discord', 'activeDiscord', 'activeDiscordCurrent'], ['game', 'activeGame', 'activeGameCurrent']]) {
+    const select = $('#' + id);
+    if (!select) continue;
+    const current = af[kind] || {};
+    const label = $('#' + labelId);
+    if (label) label.textContent = `Текущий: ${current.current || 'не совпадает ни с одним .bin'}${current.backup ? ' · есть резервная копия' : ''}`;
+    if (!ui.activeFakesDirty) {
+      const signature = af.files.map(f => f.name).join('|');
+      if (select.dataset.signature !== signature) {
+        select.innerHTML = '<option value="">Не менять</option>' + af.files.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
+        select.dataset.signature = signature;
+      }
+      select.value = '';
+    }
+    select.disabled = !af.hasFiles;
+  }
+  const apply = $('[data-act="applyActiveFakes"]');
+  if (apply) apply.disabled = !af.hasFiles;
+  const restore = $('[data-act="restoreActiveFakes"]');
+  if (restore) restore.disabled = !(af.discord && af.discord.backup) && !(af.game && af.game.backup);
 }
 
 /* ---------------- дата-центры ---------------- */
@@ -1589,11 +1768,10 @@ async function loadState() {
   S.zapret = r.zapret; S.tg = r.tg; S.settings = r.settings; S.logs = r.logs; S.update = r.update; S.admin = !!r.admin; S.persistentAdminSupported = r.persistentAdminSupported; S.persistentAdminReason = r.persistentAdminReason || '';
   syncAdminPrivilegeUI();
   if (r.shellUpdate) S.shellUpdate = r.shellUpdate;
-  applyCustomization();
+  syncSettingsUI();
+  refreshBackgroundPhoto();
   if (first) {
     (S.zapret.strategies || []).forEach(s => pickState.selected.add(s.file));
-    renderPickList();
-    syncSettingsUI();
     renderPickList();
   }
   $('#updBadge').hidden = !S.update;
@@ -1632,7 +1810,7 @@ api.onState(st => {
   S.logs = st.logs || S.logs;
   S.update = st.update || 0;
   if (st.shellUpdate) S.shellUpdate = st.shellUpdate;
-  if (S.settings) YHCustomization.apply(S.settings);
+  if (S.settings) { syncSettingsUI(); refreshBackgroundPhoto(); }
   if (!uiVisible()) { S.dirty = true; return; }   // свёрнуто — отрисовываем при возврате
   const badge = $('#updBadge');
   if (badge && badge.hidden === !!S.update) {

@@ -79,10 +79,10 @@ async function atest(name, fn) {
       assert.equal(migrated.zapret.ipsetMode, 'loaded');
       assert.equal(migrated.app.updateChannel, 'stable');
       assert.ok(migrated.app.canaryEnabled);
-      assert.equal(migrated.app.customization.theme, 'forest');
+      assert.equal(migrated.app.customization.theme, 'dream', 'удалённый пресет forest migrирует в Ночную мечту');
       assert.equal(migrated.app.customization.surface, 'solid');
-      assert.equal(migrated.app.customization.density, 'spacious');
-      assert.equal(migrated.app.customization.radius, 'sharp');
+      assert.equal(migrated.app.customization.density, 'compact');
+      assert.equal(migrated.app.customization.radius, 'round');
       assert.equal(migrated.app.customization.background, 'grid');
       assert.equal(migrated.app.customization.fontScale, 'large');
       assert.equal(migrated.app.customization.sidebar, 'icons');
@@ -109,10 +109,13 @@ async function atest(name, fn) {
   test('все файлы .bat', () => STRATEGIES.forEach(s => assert.match(s.file, /\.bat$/)));
 
   // разбор аргументов на реальном .bat из релиза
-  const realDir = path.join(ROOT, 'tests', 'fixtures', 'zapret');
+  const fixtureDir = path.join(ROOT, 'tests', 'fixtures', 'zapret');
+  const realDir = fs.mkdtempSync(path.join(TMP, 'zapret-fixture-'));
+  fs.cpSync(fixtureDir, realDir, { recursive: true });
+  fs.mkdirSync(path.join(realDir, 'lists'), { recursive: true });
   test('есть фикстура релиза (bin/winws.exe + general.bat)', () => {
-    assert.ok(fs.existsSync(path.join(realDir, 'bin', 'winws.exe')), 'нужна фикстура');
-    assert.ok(fs.existsSync(path.join(realDir, 'general.bat')));
+    assert.ok(fs.existsSync(path.join(fixtureDir, 'bin', 'winws.exe')), 'нужна фикстура');
+    assert.ok(fs.existsSync(path.join(fixtureDir, 'general.bat')));
   });
   config.patch({ zapret: { installDir: realDir } });
   test('zapret.dir указывает на фикстуру', () => assert.equal(zapret.dir(), realDir));
@@ -340,10 +343,11 @@ async function atest(name, fn) {
       theme: 'forest', background: 'grid', density: 'spacious', blur: false, mascot: '☾',
       surface: 'solid', fontScale: 'large', sidebar: 'icons'
     } } });
-    assert.equal(c.app.customization.theme, 'forest');
+    assert.equal(c.app.customization.theme, 'dream');
     assert.equal(c.app.customization.background, 'grid');
     assert.equal(c.app.customization.blur, false);
-    assert.equal(c.app.customization.density, 'spacious');
+    assert.equal(c.app.customization.density, 'compact');
+    assert.equal(c.app.customization.radius, 'round');
     assert.equal(c.app.customization.surface, 'solid');
     assert.equal(c.app.customization.fontScale, 'large');
     assert.equal(c.app.customization.sidebar, 'icons');
@@ -355,8 +359,19 @@ async function atest(name, fn) {
     const legacy = config.normalizeCustomization({ theme: 'neon', sidebarCompact: true }, config.defaults().app.customization);
     assert.equal(legacy.sidebar, 'icons', 'старый boolean compact должен мигрировать в режим иконок');
     const holiday = config.patch({ app: { customization: { theme: 'newyear', background: 'snow' } } });
-    assert.equal(holiday.app.customization.theme, 'newyear');
+    assert.equal(holiday.app.customization.theme, 'dream');
     assert.equal(holiday.app.customization.background, 'snow');
+    const custom = config.patch({ app: { customization: {
+      theme: 'custom', background: 'photo', photoPath: 'C:\\photo.png',
+      palette: { bg: '#ffffff', bg2: '#f3f3f6', panel: '#ffffff', txt: '#24242c', muted: '#6f6f7a', line: '#7770a0' }
+    } } });
+    assert.equal(custom.app.customization.theme, 'custom');
+    assert.equal(custom.app.customization.background, 'photo');
+    assert.equal(custom.app.customization.palette.bg, '#ffffff');
+    assert.equal(custom.app.customization.density, 'compact');
+    assert.equal(custom.app.customization.radius, 'round');
+    const oldBackground = config.patch({ app: { customization: { background: 'aurora' } } });
+    assert.equal(oldBackground.app.customization.background, 'grid', 'aurora удалён и мигрирует в доступный фон');
     config.reset('customization');
   });
 
@@ -636,7 +651,7 @@ async function atest(name, fn) {
     assert.ok(/function heavyStats/.test(zapSrc), 'нет heavyStats');
     assert.ok(/heavy\.ipset/.test(zapSrc) && /heavy\.lists/.test(zapSrc), 'status() не использует кэш');
     // интерфейс: не рендерим скрытые страницы
-    assert.ok(/if \(ui\.page === 'zapret'\) \{ renderStrategies\(\); \}/.test(appSrc), 'renderStrategies вызывается всегда');
+    assert.ok(/if \(ui\.page === 'zapret'\) \{[^}]*renderStrategies\(\)/.test(appSrc), 'стратегии рендерятся вне проверки активной страницы');
     assert.ok(/function uiVisible/.test(appSrc), 'нет проверки видимости окна');
     // главный процесс: опрос реже в трее, журнал батчами
     assert.ok(/uiOnScreen \? 4000 : 15000/.test(mainSrc), 'нет разного интервала опроса');

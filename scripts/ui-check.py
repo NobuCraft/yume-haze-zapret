@@ -1,6 +1,6 @@
 import asyncio, json, os, sys, http.server, threading, functools
 
-ROOT = '/home/user/yume-haze/renderer'
+ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'renderer')
 PORT = 8123
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -29,6 +29,8 @@ const state = {
     running:true, pids:[4242], startedAt:Date.now()-134000, strategy:'general (ALT11).bat', strategies:strat,
     service:{installed:false,state:'not-installed'}, gameFilter:{mode:'off',tcp:'1024-65535',udp:'1024-65535'},
     ipset:{mode:'loaded',lines:7482,updated:new Date().toISOString(),hasBackup:true},
+    youtubeWs:{mode:'ws-disorder',modes:['disabled','ws-fake','ws-disorder','ws-disorder2'],supported:false},
+    activeFakes:{supported:true,hasFiles:false,files:[],discord:{current:null,backup:false},game:{current:null,backup:false}},
     lists:{user:{entries:2,bytes:40}}, checkUpdates:true},
   tg: {installed:true, path:'C:\\\\Users\\\\user\\\\AppData\\\\Roaming\\\\Yume Haze Zapret\\\\tgws\\\\TgWsProxy.exe', version:'v1.11.4',
     running:true, pids:[777], startedAt:Date.now()-92000, listening:true,
@@ -38,7 +40,9 @@ const state = {
     pool:'4 / 16', recent:[]},
   settings:{zapret:{strategy:'general (ALT11).bat', gameFilter:{mode:'off',tcp:'1024-65535',udp:'1024-65535'}, ipsetMode:'loaded', checkUpdates:true, lists:{user:'',exclude:'',ipExclude:''}},
     tg:{host:'127.0.0.1',port:1443,poolSize:4,secret:'dd643832ec6062fe38847f871866a50f',cfproxy:true,h2:true,fakeTlsDomain:'',autostartWithApp:true,verbose:false},
-    app:{runAtLogin:false,startMinimized:false,closeToTray:true,notifications:true,testOnStart:false,autostartServices:true,accent:['#b9a2ff','#ff9fcb'],animations:true,autoUpdateCheck:true,autoInstall:false,useMirror:true}},
+    app:{runAtLogin:false,startMinimized:false,closeToTray:true,notifications:true,testOnStart:false,autostartServices:true,accent:['#b9a2ff','#ff9fcb'],animations:true,autoUpdateCheck:true,autoInstall:false,useMirror:true,
+      customization:{theme:'dream',background:'grid',density:'compact',radius:'round',blur:true,photoPath:null,
+        palette:{bg:'#08070f',bg2:'#0e0c18',panel:'#141220',txt:'#ece9f7',muted:'#8f8aa8',line:'#b9a2ff'}}}},
   logs:[
     {id:1,ts:Date.now()-300000,source:'APP',level:'info',message:'Yume Haze Zapret запускается…'},
     {id:2,ts:Date.now()-290000,source:'ZAPRET',level:'ok',message:'Zapret 1.10.4 установлен'},
@@ -103,6 +107,8 @@ window.api = {
   copy: async(t)=>{ rec('app','copy',t); return {ok:true}; },
   openExternal: async(u)=>{ rec('app','openExternal',u); return {ok:true}; },
   showItem: async()=>({ok:true}), openPath: async()=>({ok:true}), pickDir: async()=>({ok:true,path:'C:/zapret'}),
+  pickBackground: async()=>({ok:true,canceled:true}), backgroundPhoto: async()=>({ok:true,dataUrl:null}),
+  settings: async()=>({ok:true,settings:state.settings}),
   patchSettings: async(p)=>{ rec('app','patchSettings',p); return {ok:true,settings:state.settings}; },
   resetSettings: async()=>({ok:true,settings:state.settings}),
   zapret: {
@@ -111,6 +117,9 @@ window.api = {
     setStrategy: async(f)=>{rec('zapret','setStrategy',f);state.settings.zapret.strategy=f;state.zapret.strategy=f;return {ok:true,restarted:true};},
     setGameFilter: async(g)=>{rec('zapret','setGameFilter',g);return {ok:true,restarted:true};},
     setIpset: async(m)=>{rec('zapret','setIpset',m);return {ok:true};},
+    setYoutubeWs: async(m)=>{rec('zapret','setYoutubeWs',m);state.zapret.youtubeWs.mode=m;return {ok:true,restarted:false};},
+    setActiveFakes: async(f)=>{rec('zapret','setActiveFakes',f);return {ok:true,restarted:false};},
+    restoreActiveFakes: async()=>({ok:true,restarted:false}),
     updateIpset: async()=>({ok:true,lines:7600}), updateHosts: async()=>({ok:true}),
     readList: async(k)=>({ok:true,text:'# Свои сайты\nexample.com\ntest.org'}),
     writeList: async(k,t)=>{rec('zapret','writeList',k);return {ok:true,name:'list-general-user.txt'};},

@@ -22,7 +22,8 @@ function defaults() {
         ipExclude: '# 203.0.113.113/32\n'
       },
       checkUpdates: true,
-      clearDiscordCache: true
+      clearDiscordCache: true,
+      youtubeWsMode: 'ws-disorder'          // disabled | ws-fake | ws-disorder | ws-disorder2 (Zapret 2.x)
     },
     tg: {
       binPath: null,                          // null → <userData>/tgws
@@ -54,18 +55,25 @@ function defaults() {
       /* Оформление вынесено в отдельный объект, чтобы старая Accent-настройка
          продолжала работать после миграции с версий 2.4.x. */
       customization: {
-        theme: 'dream',                 // dream | neon | sunset | mono | light | custom
-        background: 'nebula',           // nebula | aurora | grid | stars | none
-        font: 'system',                 // system | rounded | mono | serif
-        density: 'cozy',                // cozy | compact | spacious
-        radius: 'round',                // round | soft | sharp
-        surface: 'glass',               // glass | solid
-        fontScale: 'normal',            // small | normal | large
-        sidebar: 'full',                // full | compact | icons
+        theme: 'dream',                 // dream | mono | white | black | custom
+        background: 'grid',             // grid | stars | snow | none | photo
+        density: 'compact',             // компактная плотность — единственный вариант
+        radius: 'round',                // круглые углы — единственный вариант
+        /* Отдельная палитра всего интерфейса. app.accent ниже относится
+           только к кнопкам и не перезаписывает цвета этой палитры. */
+        palette: {
+          bg: '#08070f', bg2: '#0e0c18', panel: '#141220',
+          txt: '#ece9f7', muted: '#8f8aa8', line: '#b9a2ff'
+        },
+        photoPath: null,                // управляемая главным процессом фотография фона
+        font: 'system',                 // legacy settings; элемент скрыт
+        surface: 'glass',               // legacy settings; прозрачность управляется blur
+        fontScale: 'normal',            // legacy settings; элемент скрыт
+        sidebar: 'full',                // legacy settings; элемент скрыт
         blur: true,
         sidebarCompact: false,          // legacy compatibility
-        mascot: '夢',
-        motion: 'normal'                // normal | slow | fast
+        mascot: '夢',                   // legacy settings; опция маскот удалена
+        motion: 'normal'                // legacy settings; элемент скрыт
       },
       language: 'ru',
       autoUpdateCheck: true,
@@ -80,25 +88,57 @@ function defaults() {
 }
 
 const CUSTOMIZATION_ENUMS = {
-  theme: ['dream', 'neon', 'sunset', 'mono', 'light', 'midnight', 'aurora', 'sakura', 'forest', 'paper', 'newyear', 'custom'],
-  background: ['nebula', 'aurora', 'grid', 'stars', 'snow', 'none'],
+  theme: ['dream', 'mono', 'white', 'black', 'custom'],
+  background: ['grid', 'stars', 'snow', 'none', 'photo'],
   font: ['system', 'rounded', 'mono', 'serif'],
-  density: ['cozy', 'compact', 'spacious'],
-  radius: ['round', 'soft', 'sharp'],
+  density: ['compact'],
+  radius: ['round'],
   surface: ['glass', 'solid'],
   fontScale: ['small', 'normal', 'large'],
   sidebar: ['full', 'compact', 'icons'],
   motion: ['normal', 'slow', 'fast']
 };
+const THEME_ALIASES = {
+  light: 'white', paper: 'white', dark: 'black', midnight: 'black',
+  neon: 'dream', sunset: 'dream', aurora: 'dream', sakura: 'dream',
+  forest: 'dream', newyear: 'dream'
+};
+const BACKGROUND_ALIASES = { nebula: 'grid', aurora: 'grid', mesh: 'grid', flat: 'none' };
+const PALETTE_KEYS = ['bg', 'bg2', 'panel', 'txt', 'muted', 'line'];
+const FALLBACK_PALETTE = {
+  bg: '#08070f', bg2: '#0e0c18', panel: '#141220',
+  txt: '#ece9f7', muted: '#8f8aa8', line: '#b9a2ff'
+};
 const MASCOTS = ['夢', '✦', '☾', '★', '◆', '❖'];
+
+function normalizeHex(value) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(value || ''));
+  if (!m) return null;
+  let h = m[1].toLowerCase();
+  if (h.length === 3) h = h.split('').map(c => c + c).join('');
+  return '#' + h;
+}
+function normalizePalette(value, base = FALLBACK_PALETTE) {
+  const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const out = { ...FALLBACK_PALETTE, ...base };
+  for (const key of PALETTE_KEYS) out[key] = normalizeHex(input[key]) || normalizeHex(out[key]) || FALLBACK_PALETTE[key];
+  return out;
+}
 
 function normalizeCustomization(value, base) {
   const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const out = { ...base, ...input };
+  out.theme = THEME_ALIASES[out.theme] || out.theme;
+  out.background = BACKGROUND_ALIASES[out.background] || out.background;
   if (!Object.prototype.hasOwnProperty.call(input, 'sidebar') && input.sidebarCompact === true) out.sidebar = 'icons';
   for (const [key, allowed] of Object.entries(CUSTOMIZATION_ENUMS)) {
     if (!allowed.includes(out[key])) out[key] = key === 'sidebar' && input.sidebarCompact === true ? 'icons' : base[key];
   }
+  // Эти два параметра намеренно фиксированы по последнему уточнению пользователя.
+  out.density = 'compact';
+  out.radius = 'round';
+  out.palette = normalizePalette(input.palette, base.palette || FALLBACK_PALETTE);
+  out.photoPath = typeof out.photoPath === 'string' && out.photoPath ? out.photoPath : null;
   for (const key of ['blur', 'sidebarCompact']) out[key] = typeof out[key] === 'boolean' ? out[key] : base[key];
   // Keep the old boolean readable during migration, while the three-way mode is canonical.
   out.sidebarCompact = out.sidebar !== 'full';
@@ -142,13 +182,13 @@ function load() {
   // обновляется с предыдущего UI, где параметры жили в app.appearance.
   if (saved.app && saved.app.appearance && !saved.app.customization) {
     const a = saved.app.appearance;
-    const themeMap = { midnight: 'midnight', aurora: 'aurora', sakura: 'sakura', forest: 'forest', sunset: 'sunset', paper: 'paper', mono: 'mono', custom: 'custom' };
-    const densityMap = { comfortable: 'cozy', compact: 'compact', spacious: 'spacious' };
-    const backgroundMap = { aurora: 'aurora', mesh: 'grid', flat: 'none' };
+    const themeMap = { ...THEME_ALIASES, dream: 'dream', mono: 'mono', white: 'white', black: 'black', custom: 'custom' };
+    const backgroundMap = { ...BACKGROUND_ALIASES, grid: 'grid', stars: 'stars', snow: 'snow', none: 'none', photo: 'photo' };
     saved.app.customization = {
-      theme: themeMap[a.theme] || 'dream', background: backgroundMap[a.background] || 'nebula',
+      theme: themeMap[a.theme] || 'dream', background: backgroundMap[a.background] || 'grid',
       surface: ['glass', 'solid'].includes(a.surface) ? a.surface : 'glass',
-      density: densityMap[a.density] || 'cozy', radius: a.corners === 'square' ? 'sharp' : (a.corners === 'round' ? 'round' : 'soft'),
+      density: 'compact', radius: 'round', palette: normalizePalette(a.palette, FALLBACK_PALETTE),
+      photoPath: typeof a.photoPath === 'string' && a.photoPath ? a.photoPath : null,
       fontScale: ['small', 'normal', 'large'].includes(a.fontScale) ? a.fontScale : 'normal',
       sidebar: ['full', 'compact', 'icons'].includes(a.sidebar) ? a.sidebar : 'full'
     };
@@ -167,6 +207,7 @@ function validate(value, d = defaults()) {
   if (!out.zapret.gameFilter || typeof out.zapret.gameFilter !== 'object' || Array.isArray(out.zapret.gameFilter)) out.zapret.gameFilter = { ...d.zapret.gameFilter };
   if (!out.zapret.lists || typeof out.zapret.lists !== 'object' || Array.isArray(out.zapret.lists)) out.zapret.lists = { ...d.zapret.lists };
   if (!['loaded', 'any', 'none'].includes(out.zapret.ipsetMode)) out.zapret.ipsetMode = d.zapret.ipsetMode;
+  if (!['disabled', 'ws-fake', 'ws-disorder', 'ws-disorder2'].includes(out.zapret.youtubeWsMode)) out.zapret.youtubeWsMode = d.zapret.youtubeWsMode;
   if (!['off', 'tcp', 'udp', 'all'].includes(out.zapret.gameFilter.mode)) out.zapret.gameFilter.mode = d.zapret.gameFilter.mode;
   for (const k of ['tcp', 'udp']) if (typeof out.zapret.gameFilter[k] !== 'string') out.zapret.gameFilter[k] = d.zapret.gameFilter[k];
   if (!['stable', 'beta'].includes(out.app.updateChannel)) out.app.updateChannel = d.app.updateChannel;

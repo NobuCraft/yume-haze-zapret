@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld('api', {
   showItem: p => call('shell:showItem', p),
   openPath: p => call('shell:openPath', p),
   pickDir: () => call('dialog:dir'),
+  pickBackground: () => call('dialog:background'),
+  backgroundPhoto: () => call('app:backgroundPhoto'),
 
   /* настройки */
   isMinimized: () => call('app:minimized'),
@@ -59,6 +61,9 @@ contextBridge.exposeInMainWorld('api', {
     setStrategy: file => call('zapret:setStrategy', file),
     setGameFilter: gf => call('zapret:gameFilter', gf),
     setIpset: mode => call('zapret:ipset', mode),
+    setYoutubeWs: mode => call('zapret:youtubeWs', mode),
+    setActiveFakes: files => call('zapret:activeFakes', files),
+    restoreActiveFakes: () => call('zapret:restoreActiveFakes'),
     updateIpset: () => call('zapret:updateIpset'),
     updateHosts: () => call('zapret:updateHosts'),
     readList: kind => call('zapret:readList', kind),

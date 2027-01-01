@@ -2,6 +2,7 @@
 /* Zapret (Flowseal zapret-discord-youtube 1.10.4) — установка, запуск, списки, служба */
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const {
   IS_WIN, exec, downloadWithMirrors, getJson, findProcessByName, killByName, serviceState, sc, decodeConsole,
@@ -16,6 +17,7 @@ const WINWS2 = 'winws2.exe';        // движок 2.0.x (Lua)
 const WINWS_ALL = [WINWS, WINWS2];  // оба сразу: останавливать и искать надо любые
 const versions = require('./zapret-versions');
 let releaseCache = null;      // последний найденный релиз { version, url, notes, publishedAt, at }
+let activeFakesCache = null;  // кэш SHA-256 активных и доступных .bin файлов
 
 /* Последний стабильный релиз Zapret с GitHub (кэш 10 минут).
    Раньше версия была жёстко зашита (1.10.4) и новые релизы Flowseal не подхватывались. */
@@ -739,7 +741,9 @@ async function spawnWinws(file, { wait = 9000 } = {}) {
     return { ok: false, pids: [], code: null, output: msg };
   }
   const child = spawn(exe, argv, {
-    cwd: dir(), windowsHide: true, detached: true,
+    // general.bat выполняет winws из bin\\; Lua-блобы и Active Fakes
+    // разрешаются относительно этого каталога.
+    cwd: path.dirname(exe), windowsHide: true, detached: true,
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let out = '';
@@ -797,7 +801,8 @@ async function startAsService(file) {
   const bin = enginePath(d);
   if (!fs.existsSync(bin)) return { ok: false, error: `${engineName(d)} не найден — переустановите Zapret` };
 
-  const args = [].concat(parseBatArgs(bat, d)).join(' ');
+  const parsedArgs = [].concat(parseBatArgs(bat, d));
+  const args = serviceCommandLine(bin, (usesLua(d) ? ['--chdir'] : []).concat(parsedArgs));
   log.info('ZAPRET', `Режим службы Windows: создаю службу zapret (стратегия ${bat})`);
 
   for (const exe of WINWS_ALL) await killByName(exe).catch(() => {});
@@ -805,7 +810,7 @@ async function startAsService(file) {
   await sc(['delete', 'zapret'], 20000);
   await new Promise(r => setTimeout(r, 700));
 
-  const create = await exec('sc.exe', ['create', 'zapret', 'binPath=', `"${bin}" ${args}`, 'DisplayName=', 'zapret', 'start=', 'auto'], { timeout: 30000 });
+  const create = await exec('sc.exe', ['create', 'zapret', 'binPath=', args, 'DisplayName=', 'zapret', 'start=', 'auto'], { timeout: 30000 });
   const createOut = String(create.stdout || '') + String(create.stderr || '');
   if (!create.ok && !/уже существует|already exists/i.test(createOut)) {
     log.error('ZAPRET', 'sc create zapret: ' + createOut.slice(0, 300));
@@ -849,7 +854,7 @@ function heavyStats(d = dir(), { force = false } = {}) {
   heavyCache = { at: Date.now(), ipset, lists, exeVersion: exeVer };
   return heavyCache;
 }
-function invalidateHeavy() { heavyCache = null; }
+function invalidateHeavy() { heavyCache = null; activeFakesCache = null; }
 
 /* Версия самого движка (winws.exe / winws2.exe) — разбором PE-ресурса, без PowerShell.
    Раньше здесь стоял execFileSync с PowerShell: синхронный вызов до 8 секунд прямо в
@@ -1166,34 +1171,265 @@ function readServiceVars(d) {
 
   let txt = '';
   try { txt = fs.readFileSync(path.join(d, 'service.bat'), 'utf8'); } catch (_) { return vars; }
-  // service.bat написан в кодировке консоли (cp866/cp1251) — берём только ASCII-часть путей и флагов
+  // service.bat написан в кодировке консоли (cp866/cp1251) — берём только ASCII-часть путей и флагов.
+  // Это те же четыре режима и те же Lua-флаги, которые использует Zapret 2.x.
   const mode = readYoutubeWsMode(d);
   const modes = {};
   const re = /^\s*call :youtube_ws_mode\s+(\S+)(?:\s+"([^"]*)")?(?:\s+"([^"]*)")?\s*$/gim;
   let m;
-  while ((m = re.exec(txt))) modes[m[1]] = { actions: m[2] || '', extra: m[3] || '' };
-  if (mode && mode !== 'disabled' && modes[mode]) {
-    vars.YoutubeWSActions = modes[mode].actions;
-    vars.YoutubeWSExtra = modes[mode].extra;
-    vars.YoutubeWSOptions = `--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"${path.join(d, 'lua', 'wssize-compensate.lua')}" --lua-init=@"${path.join(d, 'lua', 'wssize-retry.lua')}"`
+  while ((m = re.exec(txt))) modes[m[1].toLowerCase()] = { actions: m[2] || '', extra: m[3] || '' };
+  const fallback = {
+    'ws-fake': {
+      actions: '--lua-desync=fake:blob=gz:tcp_seq=-10000:tcp_ack=-66000:ip_id=zero:repeats=5 --lua-desync=multidisorder:pos=1,midsld:ip_id=zero',
+      extra: '--blob=gz:0x00000000'
+    },
+    'ws-disorder': { actions: '--lua-desync=multidisorder:pos=1,midsld-1:ip_id=zero', extra: '' },
+    'ws-disorder2': { actions: '--lua-desync=multidisorder:pos=1,sld+2,midsld+2,endhost-3:ip_id=zero', extra: '' }
+  };
+  const selected = modes[mode] || fallback[mode];
+  if (mode && mode !== 'disabled' && selected) {
+    vars.YoutubeWSActions = selected.actions || '';
+    vars.YoutubeWSExtra = selected.extra || '';
+    vars.YoutubeWSOptions = `--wf-tcp-empty=1 --ipcache-hostname=1 --lua-init=@"${path.join(d, 'lua', 'wssize-retry.lua')}"`
       + (vars.YoutubeWSExtra ? ' ' + vars.YoutubeWSExtra : '');
     vars.YoutubeWSProfile = [
       '--name=GooglevideoWS', '--filter-tcp=443', '--hostlist-domains=googlevideo.com',
-      '--payload=all', '--in-range=-s1', '--lua-desync=wssize_first_retry',
-      '--lua-desync=wssize_compensate', '--in-range=x', '--lua-desync=wssize:wsize=1:scale=1',
-      '--payload=tls_client_hello', vars.YoutubeWSActions || '', '--new'
+      '--payload=all', '--lua-desync=wssize_first_retry',
+      '--lua-desync=wssize_fixer:wsize=1:scale=1', '--payload=tls_client_hello',
+      vars.YoutubeWSActions || '', '--new'
     ].filter(Boolean).join(' ');
   }
   return vars;
 }
 
-/* Режим YouTube WS из utils\youtube_ws.enabled (2.0.x); по умолчанию ws-disorder */
+/* Режим YouTube WS из utils\youtube_ws.enabled (2.0.x); по умолчанию ws-disorder. */
+const YOUTUBE_WS_MODES = ['disabled', 'ws-fake', 'ws-disorder', 'ws-disorder2'];
+const ACTIVE_FAKE_TARGETS = {
+  discord: 'ACTIVE_DISCORD_UDP.bin',
+  game: 'ACTIVE_GAME_UDP.bin'
+};
+
 function readYoutubeWsMode(d = dir()) {
   try {
     const t = fs.readFileSync(path.join(d, 'utils', 'youtube_ws.enabled'), 'utf8');
     const m = t.match(/^\s*mode=([a-z][a-z0-9-]*)\s*$/im);
-    return m ? m[1].toLowerCase() : 'ws-disorder';
+    const mode = m ? m[1].toLowerCase() : 'ws-disorder';
+    return YOUTUBE_WS_MODES.includes(mode) ? mode : 'ws-disorder';
   } catch (_) { return 'ws-disorder'; }
+}
+
+function applyYoutubeWsMode(d = dir(), mode = 'ws-disorder') {
+  if (!YOUTUBE_WS_MODES.includes(mode)) throw new Error('Неверный режим YouTube WS');
+  const file = path.join(d, 'utils', 'youtube_ws.enabled');
+  const tmp = file + '.tmp';
+  try {
+    ensureDir(path.dirname(file));
+    fs.writeFileSync(tmp, `mode=${mode}\r\n`, 'utf8');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (e) {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+    throw e;
+  }
+}
+
+function sha256File(file) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+  catch (_) { return null; }
+}
+
+/* Тот же принцип, что в :replace_active_fakes service.bat 2.x:
+   активный фейк ищется по SHA-256 среди обычных .bin из bin\\. */
+function activeFakesState(d = dir(), { force = false } = {}) {
+  const now = Date.now();
+  if (!force && activeFakesCache && activeFakesCache.dir === d && now - activeFakesCache.at < 60000) {
+    return activeFakesCache.value;
+  }
+  const bin = path.join(d, 'bin');
+  let names = [];
+  try {
+    names = fs.readdirSync(bin).filter(n => /\.bin$/i.test(n) && !/^active_/i.test(n))
+      .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  } catch (_) {}
+  const files = names.map(name => ({ name, hash: sha256File(path.join(bin, name)) }))
+    .filter(item => item.hash);
+  const value = {
+    dir: bin,
+    supported: fs.existsSync(bin),
+    hasFiles: files.length > 0,
+    files,
+    discord: { file: ACTIVE_FAKE_TARGETS.discord, exists: false, current: null, hash: null, backup: false },
+    game: { file: ACTIVE_FAKE_TARGETS.game, exists: false, current: null, hash: null, backup: false }
+  };
+  for (const kind of Object.keys(ACTIVE_FAKE_TARGETS)) {
+    const target = path.join(bin, ACTIVE_FAKE_TARGETS[kind]);
+    const hash = sha256File(target);
+    const item = value[kind];
+    item.exists = Boolean(hash);
+    item.hash = hash;
+    item.backup = fs.existsSync(target + '.yume-backup');
+    const match = files.find(f => f.hash === hash);
+    item.current = match ? match.name : null;
+  }
+  activeFakesCache = { dir: d, at: now, value };
+  return value;
+}
+function invalidateActiveFakes() { activeFakesCache = null; }
+
+function activeFakeSource(d, name) {
+  if (typeof name !== 'string' || !name || path.basename(name) !== name || !/\.bin$/i.test(name) || /^active_/i.test(name)) {
+    throw new Error('Выберите обычный .bin файл из папки bin\\ Zapret');
+  }
+  const source = path.join(d, 'bin', name);
+  if (!fs.existsSync(source)) throw new Error(`Файл ${name} не найден в bin\\`);
+  return source;
+}
+
+function copyActiveFake(kind, sourceName, d = dir()) {
+  const targetName = ACTIVE_FAKE_TARGETS[kind];
+  if (!targetName) throw new Error('Неизвестный активный фейк');
+  const source = activeFakeSource(d, sourceName);
+  const target = path.join(d, 'bin', targetName);
+  const backup = target + '.yume-backup';
+  const tmp = target + '.tmp';
+  const hadTarget = fs.existsSync(target);
+  try {
+    // Не перезаписываем старую резервную копию: она нужна для возврата к исходнику.
+    if (hadTarget && !fs.existsSync(backup)) fs.copyFileSync(target, backup);
+    fs.copyFileSync(source, tmp);
+    if (hadTarget) fs.rmSync(target, { force: true });
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    if (hadTarget && !fs.existsSync(target) && fs.existsSync(backup)) {
+      try { fs.copyFileSync(backup, target); } catch (_) {}
+    }
+    throw e;
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+  }
+  return { target, backup: fs.existsSync(backup) ? backup : null };
+}
+
+/* Перезапуск нужен только если стратегия действительно работает. В противном
+   случае файл сохраняется и подхватится при следующем запуске. */
+async function restartAfterSettingChange() {
+  const running = (await winwsPids()).length > 0;
+  const service = await serviceState('zapret', { force: true });
+  if (!running && service !== 'RUNNING') return { restarted: false, result: null };
+
+  let result;
+  if (service === 'RUNNING') {
+    // restart()/stop() останавливают только winws-процессы. Для службы Windows
+    // нужно заново создать binPath, иначе новый %YoutubeWSProfile% не подхватится.
+    result = await startAsService(config.get().zapret.strategy || 'general.bat');
+  } else {
+    result = await restart();
+  }
+  if (!result || result.ok === false) {
+    const e = new Error((result && result.error) || 'Zapret не перезапустился');
+    e.result = result;
+    throw e;
+  }
+  return { restarted: true, result };
+}
+
+async function setYoutubeWsMode(mode) {
+  const d = dir();
+  if (!YOUTUBE_WS_MODES.includes(mode)) throw new Error('Неверный режим YouTube WS');
+  if (!valid(d)) throw new Error('Сначала установите Zapret 2.x в разделе «Обновления».');
+  if (!usesLua(d)) throw new Error('YouTube WS доступен только в Zapret 2.x (winws2.exe + Lua).');
+  if (!fs.existsSync(path.join(d, 'service.bat'))) throw new Error('В установке Zapret нет service.bat с режимом YouTube WS.');
+  const file = path.join(d, 'utils', 'youtube_ws.enabled');
+  const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  const oldMode = config.get().zapret.youtubeWsMode;
+  try {
+    applyYoutubeWsMode(d, mode);
+    config.patch({ zapret: { youtubeWsMode: mode } });
+  } catch (e) {
+    try {
+      if (before === null) fs.rmSync(file, { force: true }); else fs.writeFileSync(file, before);
+      config.patch({ zapret: { youtubeWsMode: oldMode } });
+    } catch (_) {}
+    throw e;
+  }
+  try {
+    const r = await restartAfterSettingChange();
+    return { ok: true, mode, restarted: r.restarted };
+  } catch (e) {
+    return { ok: false, applied: true, mode, restarted: false, code: e.code, error: e.message };
+  }
+}
+
+/* Применяет оба выбора одной транзакцией и перезапускает стратегию один раз. */
+async function setActiveFakes({ discord = '', game = '' } = {}) {
+  const d = dir();
+  if (!valid(d)) throw new Error('Сначала установите Zapret 2.x в разделе «Обновления».');
+  const requested = { discord: String(discord || '').trim(), game: String(game || '').trim() };
+  const changes = Object.entries(requested).filter(([, name]) => name);
+  if (!changes.length) throw new Error('Выберите хотя бы один новый активный фейк');
+  const sources = new Map();
+  for (const [kind, name] of changes) sources.set(kind, activeFakeSource(d, name));
+  const previous = new Map();
+  for (const [kind] of changes) {
+    const target = path.join(d, 'bin', ACTIVE_FAKE_TARGETS[kind]);
+    previous.set(kind, fs.existsSync(target) ? fs.readFileSync(target) : null);
+  }
+  try {
+    for (const [kind, name] of changes) copyActiveFake(kind, name, d);
+  } catch (e) {
+    for (const [kind, content] of previous) {
+      const target = path.join(d, 'bin', ACTIVE_FAKE_TARGETS[kind]);
+      try {
+        if (content === null) fs.rmSync(target, { force: true }); else fs.writeFileSync(target, content);
+      } catch (_) {}
+    }
+    invalidateActiveFakes();
+    throw e;
+  }
+  invalidateActiveFakes();
+  invalidateHeavy();
+  try {
+    const r = await restartAfterSettingChange();
+    return { ok: true, changed: changes.map(([kind, name]) => ({ kind, name })), restarted: r.restarted };
+  } catch (e) {
+    return { ok: false, applied: true, changed: changes.map(([kind, name]) => ({ kind, name })), restarted: false, code: e.code, error: e.message };
+  }
+}
+
+async function restoreActiveFakes() {
+  const d = dir();
+  if (!valid(d)) throw new Error('Zapret не установлен');
+  const restored = [];
+  const previous = new Map();
+  for (const kind of Object.keys(ACTIVE_FAKE_TARGETS)) {
+    const target = path.join(d, 'bin', ACTIVE_FAKE_TARGETS[kind]);
+    const backup = target + '.yume-backup';
+    if (!fs.existsSync(backup)) continue;
+    previous.set(kind, fs.existsSync(target) ? fs.readFileSync(target) : null);
+    const tmp = target + '.restore.tmp';
+    try {
+      fs.copyFileSync(backup, tmp);
+      fs.rmSync(target, { force: true });
+      fs.renameSync(tmp, target);
+      restored.push(kind);
+    } catch (e) {
+      try { fs.rmSync(tmp, { force: true }); } catch (_) {}
+      for (const [k, content] of previous) {
+        const p = path.join(d, 'bin', ACTIVE_FAKE_TARGETS[k]);
+        try { if (content === null) fs.rmSync(p, { force: true }); else fs.writeFileSync(p, content); } catch (_) {}
+      }
+      throw e;
+    }
+  }
+  invalidateActiveFakes();
+  invalidateHeavy();
+  if (!restored.length) return { ok: true, restored, restarted: false };
+  try {
+    const r = await restartAfterSettingChange();
+    return { ok: true, restored, restarted: r.restarted };
+  } catch (e) {
+    return { ok: false, applied: true, restored, restarted: false, code: e.code, error: e.message };
+  }
 }
 
 /* Строка команды winws/winws2 с продолжениями (^) из текста .bat.
@@ -1223,6 +1459,35 @@ function commandBlock(txt) {
     if (!cont) break;                  // последняя строка команды
   }
   return parts.length ? parts.join(' ') : null;
+}
+
+/* sc.exe принимает одну строку binPath. parseBatArgs возвращает массив,
+   поэтому перед сборкой строки нужно восстановить кавычки вокруг значений
+   с пробелами (например, --name="Discord Voice" и пути к Lua). */
+function quoteServiceArg(value, force = false) {
+  const s = String(value == null ? '' : value);
+  const backslash = String.fromCharCode(92);
+  const quote = String.fromCharCode(34);
+  const needsQuotes = [...s].some(ch => ch === quote || ch.trim() === '');
+  if (!force && s && !needsQuotes) return s;
+  let out = quote;
+  let slashes = 0;
+  for (const ch of s) {
+    if (ch === backslash) { slashes++; continue; }
+    if (ch === quote) {
+      out += backslash.repeat(slashes * 2 + 1) + quote;
+      slashes = 0;
+      continue;
+    }
+    out += backslash.repeat(slashes) + ch;
+    slashes = 0;
+  }
+  out += backslash.repeat(slashes * 2) + quote;
+  return out;
+}
+
+function serviceCommandLine(bin, args) {
+  return [quoteServiceArg(bin, true)].concat(args.map(a => quoteServiceArg(a))).join(' ');
 }
 
 function parseBatArgs(file, d = dir()) {
@@ -1259,12 +1524,14 @@ async function installService() {
   if (!valid()) throw new Error('Zapret не установлен');
   const d = dir();
   const file = config.get().zapret.strategy;
-  const args = [].concat(parseBatArgs(file, d)).join(' ');
+  const parsedArgs = [].concat(parseBatArgs(file, d));
   const bin = enginePath(d);
+  // service.bat Zapret 2.x добавляет --chdir при создании службы.
+  const args = serviceCommandLine(bin, (usesLua(d) ? ['--chdir'] : []).concat(parsedArgs));
   await stop({ silent: true });
   await exec('sc.exe', ['stop', 'zapret']);
   await exec('sc.exe', ['delete', 'zapret']);
-  const create = await exec('sc.exe', ['create', 'zapret', 'binPath=', `"${bin}" ${args}`, 'DisplayName=', 'zapret', 'start=', 'auto'], { timeout: 30000 });
+  const create = await exec('sc.exe', ['create', 'zapret', 'binPath=', args, 'DisplayName=', 'zapret', 'start=', 'auto'], { timeout: 30000 });
   if (!create.ok) {
     log.error('ZAPRET', 'Не удалось создать службу: ' + (create.stdout + create.stderr).trim());
     return { ok: false, error: 'Нужны права администратора (sc create). Запустите Yume Haze от имени администратора.' };
@@ -1396,7 +1663,7 @@ async function verifyDriverLoads(file) {
   let out = '';
   let code = null;
   try {
-    const child = spawn(exe, argv, { cwd: dir(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(exe, argv, { cwd: path.dirname(exe), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout && child.stdout.on('data', d => { out += String(d); });
     child.stderr && child.stderr.on('data', d => { out += String(d); });
     const done = new Promise(res => child.on('exit', c => res(c)));
@@ -1619,6 +1886,12 @@ async function status() {
     engine: engineName(d),
     service: { installed: svc !== 'not-installed', state: svc },
     gameFilter: readGameFilter(d),
+    youtubeWs: {
+      mode: readYoutubeWsMode(d),
+      modes: [...YOUTUBE_WS_MODES],
+      supported: usesLua(d) && fs.existsSync(path.join(d, 'service.bat'))
+    },
+    activeFakes: activeFakesState(d),
     ipset: heavy.ipset,
     lists: heavy.lists,
     checkUpdates: fs.existsSync(path.join(d, 'utils', 'check_updates.enabled'))
@@ -1636,9 +1909,12 @@ async function setStrategy(file) {
   }
   config.patch({ zapret: { strategy: file } });
   log.info('ZAPRET', `Выбрана стратегия ${file}`);
-  const running = (await winwsPids()).length > 0;
-  if (running) await restart();
-  return { ok: true, strategy: file, restarted: running };
+  try {
+    const restart = await restartAfterSettingChange();
+    return { ok: true, strategy: file, restarted: restart.restarted, result: restart.result };
+  } catch (e) {
+    return { ok: false, applied: true, strategy: file, restarted: false, code: e.code, error: e.message, result: e.result };
+  }
 }
 
 async function setGameFilter({ mode, tcp, udp }) {
@@ -1654,9 +1930,6 @@ async function setGameFilter({ mode, tcp, udp }) {
     applyGameFilterFile(d, { mode, tcp, udp });
     config.patch({ zapret: { gameFilter: { mode, tcp, udp } } });
     log.info('ZAPRET', `Игровой фильтр: ${mode} · TCP ${tcp} · UDP ${udp}`);
-    const running = (await winwsPids()).length > 0;
-    if (running) await restart();
-    return { ok: true, restarted: running };
   } catch (e) {
     try {
       if (before === null) fs.rmSync(file, { force: true });
@@ -1664,6 +1937,12 @@ async function setGameFilter({ mode, tcp, udp }) {
       config.patch({ zapret: { gameFilter: old } });
     } catch (rollbackError) { log.error('ZAPRET', `Откат игрового фильтра не удался: ${rollbackError.message}`); }
     throw e;
+  }
+  try {
+    const restart = await restartAfterSettingChange();
+    return { ok: true, mode, restarted: restart.restarted, result: restart.result };
+  } catch (e) {
+    return { ok: false, applied: true, mode, restarted: false, code: e.code, error: e.message, result: e.result };
   }
 }
 
@@ -1680,9 +1959,6 @@ async function setIpsetMode(mode) {
   try {
     config.patch({ zapret: { ipsetMode: mode } });
     invalidateHeavy();
-    const running = (await winwsPids()).length > 0;
-    if (running) await restart();
-    return { ok: true, mode, restarted: running };
   } catch (e) {
     try {
       if (before === null) fs.rmSync(file, { force: true });
@@ -1693,6 +1969,12 @@ async function setIpsetMode(mode) {
       log.error('ZAPRET', `Откат режима IPset не удался: ${rollbackError.message}`);
     }
     throw e;
+  }
+  try {
+    const restart = await restartAfterSettingChange();
+    return { ok: true, mode, restarted: restart.restarted, result: restart.result };
+  } catch (e) {
+    return { ok: false, applied: true, mode, restarted: false, code: e.code, error: e.message, result: e.result };
   }
 }
 
@@ -1727,11 +2009,13 @@ module.exports = {
   releaseKnown: () => (releaseCache ? releaseCache.version : null), exeVersion,
   heavyStats, invalidateHeavy,
   install, start, stop, restart, status, setStrategy, setGameFilter, setIpsetMode,
+  setYoutubeWsMode, setActiveFakes, restoreActiveFakes, applyYoutubeWsMode, readYoutubeWsMode,
+  activeFakesState, invalidateActiveFakes, YOUTUBE_WS_MODES, ACTIVE_FAKE_TARGETS,
   applyGameFilterFile, readGameFilter, ipsetState, applyIpsetMode, updateIpset, updateHosts,
   commitStagedInstall,
   readList, writeList, listInfo, LIST_FILES, installService, removeService,
   clearDiscordCache, diagnostics, toggleCheckUpdates, detectExisting, validateRanges,
-  parseBatArgs, syncUserLists, waitForPids, ensureUserLists, copyDir, repair, listsOk, referencedLists, invalidateListRefs, fillLists, listNeedsFill,
+  parseBatArgs, serviceCommandLine, syncUserLists, waitForPids, ensureUserLists, copyDir, repair, listsOk, referencedLists, invalidateListRefs, fillLists, listNeedsFill,
   driverState, driverCheck, removeDriver, driverDiagnostics, driverErrorHint, driverFile, checkSignature,
   spawnWinws, startAsService, removeConflictingDriver, driverServiceInfo, verifyDriverLoads, driverBlockedReason, preflight, explainOutput, explainExit, decodeConsole, driverMissingHint, lastRunInfo, tokenizeArgs
 };

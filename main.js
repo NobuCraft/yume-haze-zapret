@@ -346,6 +346,33 @@ function wrap(fn) {
   };
 }
 
+/* Фон хранится как управляемый PNG в userData. Renderer получает data URL,
+   поэтому CSP img-src 'self' data: остаётся без file:// и внешних ресурсов. */
+function storeBackgroundImage(source) {
+  let image = nativeImage.createFromPath(source);
+  if (image.isEmpty()) throw new Error('Выберите поддерживаемое изображение PNG, JPG или WEBP');
+  const size = image.getSize();
+  const scale = Math.min(1, 1920 / Math.max(1, size.width), 1080 / Math.max(1, size.height));
+  if (scale < 1) {
+    image = image.resize({
+      width: Math.max(1, Math.round(size.width * scale)),
+      height: Math.max(1, Math.round(size.height * scale))
+    });
+  }
+  const dir = path.join(util.paths().userData, 'backgrounds');
+  util.ensureDir(dir);
+  const dest = path.join(dir, 'background.png');
+  fs.writeFileSync(dest, image.toPNG());
+  return { path: dest, dataUrl: image.toDataURL() };
+}
+function readBackgroundImage(file) {
+  if (!file) return null;
+  try {
+    const image = nativeImage.createFromPath(file);
+    return image.isEmpty() ? null : image.toDataURL();
+  } catch (_) { return null; }
+}
+
 async function runShellUpdate(action) {
   const r = action === 'rollback'
     ? await shellUpdater.rollback({ onProgress: p => send('progress', { target: 'shell', ...p }) })
@@ -758,6 +785,21 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
     return ok({ path: r.canceled ? null : r.filePaths[0] });
   }));
+  ipcMain.handle('dialog:background', wrap(async () => {
+    const r = await dialog.showOpenDialog(win, {
+      properties: ['openFile'],
+      filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] }]
+    });
+    if (r.canceled || !r.filePaths.length) return ok({ canceled: true });
+    const saved = storeBackgroundImage(r.filePaths[0]);
+    const settings = config.patch({ app: { customization: { background: 'photo', photoPath: saved.path } } });
+    pushState();
+    return ok({ path: saved.path, dataUrl: saved.dataUrl, settings });
+  }));
+  ipcMain.handle('app:backgroundPhoto', wrap(async () => {
+    const file = config.get().app.customization.photoPath;
+    return ok({ path: file || null, dataUrl: readBackgroundImage(file) });
+  }));
 
   /* настройки */
   ipcMain.handle('settings:get', wrap(async () => ok({ settings: config.get() })));
@@ -824,6 +866,21 @@ function registerIpc() {
   }));
   ipcMain.handle('zapret:ipset', wrap(async (mode) => {
     const r = await zapret.setIpsetMode(mode);
+    pushState();
+    return ok(r);
+  }));
+  ipcMain.handle('zapret:youtubeWs', wrap(async (mode) => {
+    const r = await zapret.setYoutubeWsMode(mode);
+    pushState();
+    return ok(r);
+  }));
+  ipcMain.handle('zapret:activeFakes', wrap(async (files) => {
+    const r = await zapret.setActiveFakes(files || {});
+    pushState();
+    return ok(r);
+  }));
+  ipcMain.handle('zapret:restoreActiveFakes', wrap(async () => {
+    const r = await zapret.restoreActiveFakes();
     pushState();
     return ok(r);
   }));
