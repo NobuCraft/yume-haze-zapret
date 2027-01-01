@@ -10,7 +10,7 @@
 
 - Windows x64 NSIS installer: `release/YumeHazeZapret-2.5.4-x64-setup.exe`
 - Source code: `release/yume-haze-zapret-2.5.4-src.zip`
-- SHA-256 EXE: заполняется после сборки
+- SHA-256 EXE: `741c18d2dbde9ae88d672f2ba16f732c908bb9ed5481acf8c9ce4ed26b7c9988`
 
 ## Проверки
 
