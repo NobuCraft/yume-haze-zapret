@@ -3,6 +3,7 @@
 const { app, BrowserWindow, Tray, Menu, ipcMain, shell, clipboard, Notification, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 
 const util = require('./src/util');
 const config = require('./src/config');
@@ -11,6 +12,9 @@ const zapret = require('./src/zapret');
 const tgws = require('./src/tgws');
 const net = require('./src/net');
 const updates = require('./src/updates');
+const shellUpdater = require('./src/shell-updater');
+const handoff = require('./src/handoff');
+const persistentAdmin = require('./src/persistent-admin');
 
 
 const IS_WIN = process.platform === 'win32';
@@ -18,19 +22,52 @@ let win = null;
 let tray = null;
 let quitting = false;
 let loginItemState = null;
+let singleInstanceHeld = false;
+let singleInstanceHandlerRegistered = false;
+let incomingHandoff = null;
 
 app.setName('Yume Haze Zapret');
 if (process.platform === 'win32') app.setAppUserModelId('app.yumehaze.zapret');
 
 /* ---------- единичный экземпляр ---------- */
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  app.on('second-instance', (_e, argv) => {
-    showWindow();
-    const cmd = deepLinkFrom(argv);
-    if (cmd) runDeepLink(cmd);
-  });
+function onSecondInstance(_e, argv) {
+  showWindow();
+  const cmd = deepLinkFrom(argv);
+  if (cmd) runDeepLink(cmd);
+}
+
+function acquireSingleInstance({ quitOnFailure = true } = {}) {
+  if (singleInstanceHeld) return true;
+  let acquired = false;
+  try { acquired = app.requestSingleInstanceLock(); }
+  catch (e) { log.warn('APP', 'single-instance lock: ' + e.message); }
+  if (!acquired) {
+    if (quitOnFailure) app.quit();
+    return false;
+  }
+  singleInstanceHeld = true;
+  if (!singleInstanceHandlerRegistered) {
+    app.on('second-instance', onSecondInstance);
+    singleInstanceHandlerRegistered = true;
+  }
+  return true;
+}
+
+function releaseSingleInstance() {
+  if (!singleInstanceHeld) return;
+  try { app.releaseSingleInstanceLock(); }
+  finally { singleInstanceHeld = false; }
+}
+
+async function restoreSingleInstance() {
+  // During a failed handoff the new copy may still own the lock for a short
+  // time.  Wait for its ABORT/exit instead of falsely reporting success.
+  for (let attempt = 0; attempt < 24; attempt++) {
+    if (acquireSingleInstance({ quitOnFailure: false })) return true;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  log.error('APP', 'Не удалось восстановить single-instance lock после handoff');
+  return false;
 }
 
 /* ---------- пути ---------- */
@@ -72,7 +109,16 @@ function createWindow() {
     }
   });
 
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html')).catch(e => {
+    log.error('UI', 'Не удалось загрузить renderer: ' + e.message);
+    if (incomingHandoff) failIncomingHandoff('Не удалось загрузить интерфейс: ' + e.message);
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+    if (isMainFrame && incomingHandoff) failIncomingHandoff(`Не удалось загрузить интерфейс (${errorCode}: ${errorDescription}).`);
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (incomingHandoff) failIncomingHandoff('Renderer новой копии завершился до готовности: ' + (details.reason || 'неизвестная причина'));
+  });
   let shown = false;
   const reveal = () => {
     if (shown) return;
@@ -92,7 +138,7 @@ function createWindow() {
 
   win.on('close', e => {
     const cfg = config.get();
-    if (!quitting && cfg.app.closeToTray) {
+    if (!quitting && cfg.app.closeToTray !== false) {
       e.preventDefault();
       win.hide();
       uiOnScreen = false;
@@ -103,9 +149,11 @@ function createWindow() {
   win.on('maximize', () => send('ui:maximized', { maximized: true }));
   win.on('unmaximize', () => send('ui:maximized', { maximized: false }));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    if (isAllowedExternalURL(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
+  // Renderer must never navigate away from the bundled local interface.
+  win.webContents.on('will-navigate', event => event.preventDefault());
 }
 
 function showWindow() {
@@ -121,6 +169,15 @@ function send(channel, payload) {
   }
 }
 
+function isAllowedExternalURL(value) {
+  try {
+    const parsed = new URL(String(value));
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return Boolean(parsed.hostname);
+    // Telegram deep links are used only for the explicit proxy-connection action.
+    return parsed.protocol === 'tg:' && parsed.hostname === 'proxy';
+  } catch (_) { return false; }
+}
+
 function notify(title, body) {
   if (!config.get().app.notifications || !Notification.isSupported()) return;
   try { new Notification({ title, body, icon: path.join(__dirname, 'res', 'icon.ico') }).show(); } catch (_) {}
@@ -128,9 +185,20 @@ function notify(title, body) {
 
 /* ---------- трей ---------- */
 function trayIcon() {
-  const p = path.join(__dirname, 'renderer', 'assets', 'tray.png');
-  const img = nativeImage.createFromPath(p);
-  return img.isEmpty() ? nativeImage.createEmpty() : img.resize({ width: 16, height: 16 });
+  const candidates = [
+    path.join(__dirname, 'renderer', 'assets', 'tray.png'),
+    path.join(__dirname, 'res', 'icon.png')
+  ];
+  for (const p of candidates) {
+    try {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+    } catch (_) {}
+  }
+  // Final fallback: never construct Tray with an empty image if packaging omitted assets.
+  return nativeImage.createFromDataURL('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect x="1" y="1" width="30" height="30" rx="9" fill="#b9a2ff"/><path d="M8 8h16v3H11v4h11v3H11v6H8z" fill="#120e20"/></svg>'
+  ));
 }
 
 function buildTray() {
@@ -139,8 +207,9 @@ function buildTray() {
   if (tray) return tray;
   tray = new Tray(trayIcon());
   tray.setToolTip('Yume Haze Zapret');
-  tray.on('double-click', () => showWindow());
+  // Left-click opens the window; Electron shows the assigned native menu on right-click.
   tray.on('click', () => showWindow());
+  tray.on('double-click', () => showWindow());
   return tray;
 }
 
@@ -153,8 +222,13 @@ async function refreshTray() {
     icon.setToolTip(tip.slice(0, 127));
 
     const runAction = async (label, action) => {
-      try { await action(); }
-      catch (e) { log.error('TRAY', `${label}: ${e.message}`); notify('Не удалось выполнить действие', e.message); }
+      try {
+        const result = await action();
+        if (result && result.ok === false) {
+          const error = (result.elevation && result.elevation.error) || result.error;
+          if (error) notify('Не удалось выполнить действие', error);
+        }
+      } catch (e) { log.error('TRAY', `${label}: ${e.message}`); notify('Не удалось выполнить действие', e.message); }
       pushState();
       await refreshTray();
     };
@@ -166,7 +240,8 @@ async function refreshTray() {
         try { await zapret.setStrategy(s.file); }
         catch (e) {
           if (e.code !== 'ELEVATION_REQUIRED') throw e;
-          await requestElevation('restart');
+          const elevation = await requestElevation('restart');
+          if (!elevation.ok) notify('Не удалось получить права', elevation.error);
         }
       })
     }));
@@ -240,7 +315,10 @@ function pushState() {
         // журнал (до 400 записей) нужен только открытому интерфейсу
         logs: uiOnScreen ? log.list() : [],
         update: updateInfo ? updates.pendingCount(updateInfo) : 0,
+        shellUpdate: shellUpdater.status(),
         admin: await util.isAdmin(),
+        persistentAdminSupported: !persistentAdminSupportError(),
+        persistentAdminReason: persistentAdminSupportError(),
         driver: drv ? { service: drv.service, version: drv.sys && drv.sys.version, sys: drv.sys, dll: drv.dll, signature: drv.signature, running: drv.running, ok: drv.ok, hint: drv.hint } : null,
         heartbeat: Date.now()
       });
@@ -268,6 +346,19 @@ function wrap(fn) {
   };
 }
 
+async function runShellUpdate(action) {
+  const r = action === 'rollback'
+    ? await shellUpdater.rollback({ onProgress: p => send('progress', { target: 'shell', ...p }) })
+    : await shellUpdater.install({ onProgress: p => send('progress', { target: 'shell', ...p }) });
+  if (r && r.ok) {
+    // The external job waits for this process. Give the IPC response a moment
+    // to reach the renderer before closing Electron.
+    quitting = true;
+    setTimeout(() => app.quit(), 700);
+  }
+  return r;
+}
+
 /* ---------- повышение прав (UAC) ---------- */
 let pendingAction = null;   // команда, которую выполним после перезапуска от админа
 let elevateAskAt = 0;       // чтобы не спамить UAC
@@ -279,11 +370,76 @@ function deepLinkFrom(argv) {
   return { name: (name || '').replace(/\/+$/, ''), value: value === undefined ? null : decodeURIComponent(value) };
 }
 
+function persistentAdminSupportError() {
+  return persistentAdmin.supportError(IS_WIN);
+}
+
+async function setPersistentAdmin(enabled) {
+  const result = persistentAdmin.savePersistentAdmin(enabled, { config, isWindows: IS_WIN });
+  if (result.ok) {
+    if (result.enabled) log.ok('APP', 'Постоянный запуск включён: при обычном запуске будет показан стандартный UAC');
+    else log.info('APP', 'Постоянный запуск отключён');
+  } else {
+    log.error('APP', result.error);
+  }
+  return result;
+}
+
+function quitAfterHandoff() {
+  quitting = true;
+  setTimeout(() => app.quit(), 150);
+}
+
+async function redirectToPersistentAdmin() {
+  if (!IS_WIN || !config.get().app.alwaysAdmin || await util.isAdmin({ force: true })) return false;
+  // Use the same Start-Process -Verb RunAs path as other UAC requests.  This
+  // redirect only launches a new copy; it does not manage operating-system tasks.
+  const result = await requestElevation('enable-admin');
+  if (result.ok && !result.alreadyElevated) {
+    log.info('APP', 'Elevated-копия подтверждена после стандартного UAC');
+    return true;
+  }
+  if (!result.ok) log.warn('APP', 'Стандартный UAC не подтверждён: ' + result.error);
+  return false;
+}
+
 async function runDeepLink(cmd) {
   if (!cmd) return;
   log.info('APP', `Команда от предыдущего экземпляра: ${cmd.name}${cmd.value ? ' ' + cmd.value : ''}`);
   try {
-    if (cmd.name === 'start') await startZapret();
+    if (cmd.name === 'enable-admin' || cmd.name === 'disable-admin') {
+      const desired = cmd.name === 'enable-admin';
+      const saveAndReport = async () => {
+        const result = await setPersistentAdmin(desired);
+        if (result.ok) notify(desired ? 'Постоянный запуск включён' : 'Постоянный запуск отключён', desired
+          ? 'При следующем обычном запуске Windows покажет стандартный UAC.'
+          : 'Автоматический elevated-запуск отключён, приложение останется работать.');
+        else await dialog.showMessageBox(win || undefined, { type: 'error', title: 'Не удалось изменить постоянный запуск', message: result.error });
+        pushState();
+        return result;
+      };
+
+      // Disabling is just a preference change and must not ask for UAC.
+      if (!desired) {
+        if (!config.get().app.alwaysAdmin) { pushState(); return; }
+        await saveAndReport();
+        return;
+      }
+
+      if (await util.isAdmin({ force: true })) {
+        if (!config.get().app.alwaysAdmin) await saveAndReport();
+        else pushState();
+        return;
+      }
+
+      // Enabling is committed only by the elevated copy after UAC approval.
+      const elevation = await requestElevation('enable-admin');
+      if (elevation.ok && !elevation.restarted) await saveAndReport();
+      else if (!elevation.ok) {
+        await dialog.showMessageBox(win || undefined, { type: 'error', title: 'Не удалось изменить постоянный запуск', message: elevation.error });
+      }
+      return;
+    } else if (cmd.name === 'start') await startZapret();
     else if (cmd.name === 'restart') { await startZapret({ interactive: false, action: 'restart' }) || await zapret.restart(); pushState(); refreshTray(); }
     else if (cmd.name === 'toggle') { await startZapret(); }
     else if (cmd.name === 'driver') {
@@ -311,12 +467,169 @@ async function startZapret({ interactive = true, action = 'start' } = {}) {
   }
 }
 
+function handoffPipePath(token) { return handoff.handoffPipePath(token); }
+
+async function createElevationHandoff(token) {
+  const channel = new handoff.HandoffServer(token);
+  await channel.listen();
+  return channel;
+}
+
+function getIncomingHandoffInfo() {
+  const direct = process.argv.find(value => /^--handoff-[a-f0-9]{32}$/.test(value));
+  if (direct) return { token: direct.slice('--handoff-'.length), direct: true };
+  return { token: null };
+}
+
+async function setupIncomingHandoff(info) {
+  if (!info.token) return true;
+  if (!IS_WIN) {
+    log.warn('APP', 'Handoff доступен только в Windows');
+    return false;
+  }
+  const state = {
+    ...info,
+    client: new handoff.HandoffClient(info.token),
+    applying: false,
+    appliedCommand: null,
+    failed: false,
+    failureMessage: '',
+    readySent: false,
+    quitScheduled: false,
+    abortRequested: false
+  };
+  incomingHandoff = state;
+  state.client.onAbort(() => abortIncomingHandoff());
+  state.client.onDisconnect(() => {
+    if (!state.readySent) failIncomingHandoff('Соединение с исходным окном прервалось до готовности интерфейса.');
+  });
+  try {
+    await state.client.connect(5000);
+    return true;
+  } catch (e) {
+    await failIncomingHandoff(`Не удалось связаться с исходным окном: ${e.message}`);
+    return false;
+  }
+}
+
+async function rollbackIncomingCommand() {
+  const state = incomingHandoff;
+  // A startup redirect may be a no-op because alwaysAdmin was already set.
+  // Never roll back a preference that this handoff did not actually change.
+  if (!state || !state.appliedCommand) return '';
+  const restore = state.appliedCommand === 'disable-admin';
+  const result = await setPersistentAdmin(restore);
+  if (result.ok) {
+    state.appliedCommand = null;
+    return '';
+  }
+  log.error('APP', 'Не удалось откатить операцию handoff: ' + result.error);
+  return result.error;
+}
+
+async function finalizeIncomingFailure(message, { force = false } = {}) {
+  const state = incomingHandoff;
+  if (!state || state.quitScheduled || (state.readySent && !force)) return;
+  state.failed = true;
+  state.failureMessage = message;
+  // Wait for the preference operation before rolling it back.
+  if (state.applying) return;
+  state.quitScheduled = true;
+  const rollbackError = await rollbackIncomingCommand();
+  releaseSingleInstance();
+  const fullMessage = rollbackError ? `${message} Откат также не удался: ${rollbackError}` : message;
+  if (state.client && !state.client.errorSent) {
+    try { await state.client.sendError(fullMessage); } catch (_) {}
+  }
+  state.client.close();
+  setTimeout(() => app.quit(), 150);
+}
+
+async function failIncomingHandoff(message) {
+  await finalizeIncomingFailure(message, { force: false });
+}
+
+async function abortIncomingHandoff() {
+  if (!incomingHandoff) return;
+  incomingHandoff.abortRequested = true;
+  // ABORT is also meaningful after READY: it closes the race where the old
+  // process timed out just as the new renderer became ready.
+  await finalizeIncomingFailure('Исходное окно отменило handoff. Текущее окно сохранено.', { force: true });
+}
+
+async function signalElevationHandoff() {
+  const state = incomingHandoff;
+  if (!state) return { ok: true, noop: true };
+  if (state.failed) return { ok: false, error: state.failureMessage };
+  if (state.readySent) return { ok: true };
+  try {
+    await state.client.sendReady();
+    state.readySent = true;
+    if (state.abortRequested) await abortIncomingHandoff();
+    return { ok: true };
+  } catch (e) {
+    await failIncomingHandoff(`Не удалось подтвердить готовность интерфейса: ${e.message}`);
+    return { ok: false, error: e.message };
+  }
+}
+
+async function preparePersistentBootCommand(cmd) {
+  if (!cmd || !['enable-admin', 'disable-admin'].includes(cmd.name)) return { handled: false, ok: true };
+  const desired = cmd.name === 'enable-admin';
+  const state = incomingHandoff;
+  const fail = async (error) => {
+    if (state) await failIncomingHandoff(error);
+    return { handled: true, ok: false, fatal: Boolean(state), error };
+  };
+
+  // A handoff for enable-admin must be a genuinely elevated copy.  In
+  // particular, do not accept a no-op setting change from an unelevated copy.
+  if (desired) {
+    let admin = false;
+    try { admin = await util.isAdmin({ force: true }); } catch (e) {
+      return fail(`Не удалось проверить права elevated-копии: ${e.message}`);
+    }
+    if (!admin) return fail('Elevated-копия не получила права администратора. Настройка не изменена.');
+  }
+
+  if (config.get().app.alwaysAdmin === desired) return { handled: true, ok: true, noop: true };
+  if (!state) {
+    // Direct deep links are handled by runDeepLink after the window exists.
+    // Disabling is safe without elevation; enabling must go through UAC.
+    if (desired) return fail('Для включения постоянного запуска подтвердите стандартный UAC.');
+    try {
+      const result = await setPersistentAdmin(false);
+      return { handled: true, ...result };
+    } catch (e) { return { handled: true, ok: false, error: e.message }; }
+  }
+
+  state.applying = true;
+  let result;
+  try {
+    result = await setPersistentAdmin(desired);
+    if (result.ok) state.appliedCommand = cmd.name;
+  } catch (e) {
+    result = { ok: false, error: e.message };
+  }
+  state.applying = false;
+  if (state.failed) {
+    await finalizeIncomingFailure(state.failureMessage, { force: true });
+    return { handled: true, ok: false, fatal: true, error: state.failureMessage };
+  }
+  if (!result.ok) {
+    return fail(result.error || 'Не удалось сохранить настройку запуска.');
+  }
+  return { handled: true, ok: true };
+}
+
 async function requestElevation(action, { ask = true } = {}) {
   if (!IS_WIN) return { ok: false, error: 'Повышение прав доступно только в Windows' };
+  if (!['enable-admin', 'disable-admin', 'start', 'restart', 'toggle', 'driver', 'zapret'].includes(action)) return { ok: false, error: 'Неизвестное действие для повышения прав' };
+  if (await util.isAdmin({ force: true })) return { ok: true, alreadyElevated: true };
   if (Date.now() - elevateAskAt < 12000) return { ok: false, error: 'Окно UAC уже открыто' };
   elevateAskAt = Date.now();
 
-  if (ask) {
+  if (ask && !['enable-admin', 'disable-admin'].includes(action)) {
     const { response } = await dialog.showMessageBox(win || undefined, {
       type: 'question',
       title: 'Нужны права администратора',
@@ -331,33 +644,78 @@ async function requestElevation(action, { ask = true } = {}) {
     if (response !== 0) return { ok: false, error: 'Пользователь отменил повышение прав' };
   }
 
-  log.info('APP', 'Перезапуск с правами администратора (UAC)…');
-  const r = await util.relaunchElevated(['--elevated', `yh-zapret://${action}`], __dirname);
-  if (r.ok) {
-    quitting = true;
-    setTimeout(() => app.quit(), 400);
-    return { ok: true, restarted: true };
+  log.info('APP', `Запуск с правами администратора (UAC), действие: ${action}…`);
+  const token = crypto.randomBytes(16).toString('hex');
+  const args = ['--elevated', `yh-zapret://${action}`, `--handoff-${token}`];
+  const persistent = action === 'enable-admin' || action === 'disable-admin';
+  const result = await handoff.runOutgoingHandoff({
+    token,
+    createServer: () => createElevationHandoff(token),
+    releaseLock: releaseSingleInstance,
+    restoreLock: restoreSingleInstance,
+    // __dirname can point inside app.asar in a packaged Electron app.  UAC
+    // requires a real directory here, not the archive file path.
+    launch: () => util.relaunchElevated(args, path.dirname(process.execPath)),
+    quit: quitAfterHandoff,
+    timeout: persistent ? 120000 : 45000,
+    timeoutMessage: persistent
+      ? 'Elevated-копия не сохранила настройку и не подтвердила интерфейс. Текущее окно сохранено.'
+      : 'Новая копия не подтвердила инициализацию интерфейса. Текущее окно сохранено.'
+  });
+  if (!result.ok) {
+    const message = result.error || 'Повышенный запуск не выполнен.';
+    result.error = /Текущее окно|текущее окно/.test(message) ? message : `${message} Текущее окно сохранено.`;
+    log.warn('APP', 'Повышенный запуск не выполнен: ' + result.error);
   }
-  log.warn('APP', 'UAC отменён или недоступен: ' + String(r.stderr || r.stdout || '').slice(0, 200));
-  return { ok: false, error: 'Запуск с правами администратора отменён' };
+  return result;
 }
 
 function registerIpc() {
   /* общее */
-  ipcMain.handle('app:elevate', wrap(async (action) => ok(await requestElevation(action || 'start'))));
+  ipcMain.handle('app:elevate', wrap(async (action) => requestElevation(action || 'start')));
+  ipcMain.handle('app:togglePersistentAdmin', wrap(async () => {
+    const enabled = !!config.get().app.alwaysAdmin;
+    const desired = !enabled;
+    const unsupported = desired ? persistentAdminSupportError() : '';
+    if (unsupported) return { ok: false, error: unsupported };
+    let result;
+    if (!desired) {
+      // Disabling only changes the preference; it needs no administrator rights.
+      result = await setPersistentAdmin(false);
+    } else if (await util.isAdmin({ force: true })) {
+      result = await setPersistentAdmin(true);
+    } else {
+      // Enabling always goes through the normal Windows UAC prompt.  The
+      // elevated copy saves the preference after the user approves UAC.
+      result = await requestElevation('enable-admin');
+      if (result.ok && result.alreadyElevated) result = await setPersistentAdmin(true);
+    }
+    if (result.ok && !result.restarted) { pushState(); refreshTray(); }
+    return result;
+  }));
+  ipcMain.handle('app:ui-ready', wrap(async () => signalElevationHandoff()));
+  ipcMain.handle('app:ui-failed', wrap(async (message) => {
+    const text = String(message || 'Неизвестная ошибка renderer').slice(0, 800);
+    log.error('UI', text);
+    if (incomingHandoff) await failIncomingHandoff(`Не удалось инициализировать интерфейс: ${text}`);
+    return ok();
+  }));
   ipcMain.handle('app:minimized', wrap(async () => ok({ value: !uiOnScreen })));
 
   ipcMain.handle('app:info', wrap(async () => ok({
     version: require('./package.json').version,
     platform: process.platform,
     admin: await util.isAdmin(),
+    persistentAdminSupported: !persistentAdminSupportError(),
+    persistentAdminReason: persistentAdminSupportError(),
     paths: util.paths(),
     zapretVersion: zapret.installedVersion() || zapret.ZAPRET_VERSION,
     /* версия Flowseal, которую ставим по умолчанию (её можно сменить в «Обновлениях») */
     zapretChannel: zapret.channel(),
     engine: zapret.engineName(),
     strategies: zapret.statusStrategies().length,
-    tgVersion: tgws.installedVersion() || tgws.PINNED_VERSION
+    tgVersion: tgws.installedVersion() || tgws.PINNED_VERSION,
+    shellUpdate: shellUpdater.status()
   })));
 
   ipcMain.handle('app:state', wrap(async () => {
@@ -367,7 +725,10 @@ function registerIpc() {
     return ok({
       zapret: z, tg: t, settings: config.get(), logs: log.list(),
       update: updateInfo ? updates.pendingCount(updateInfo) : 0,
+      shellUpdate: shellUpdater.status(),
       admin: await util.isAdmin(),
+      persistentAdminSupported: !persistentAdminSupportError(),
+      persistentAdminReason: persistentAdminSupportError(),
       driver: drv ? { service: drv.service, version: drv.sys && drv.sys.version, sys: drv.sys, dll: drv.dll, signature: drv.signature, running: drv.running, ok: drv.ok, hint: drv.hint } : null
     });
   }));
@@ -380,12 +741,12 @@ function registerIpc() {
   });
   ipcMain.handle('ui:close', () => {
     const cfg = config.get();
-    if (cfg.app.closeToTray) { win && win.hide(); uiOnScreen = false; return ok({ hidden: true }); }
+    if (cfg.app.closeToTray !== false) { win && win.hide(); uiOnScreen = false; return ok({ hidden: true }); }
     quitting = true; app.quit(); return ok({ hidden: false });
   });
 
   ipcMain.handle('shell:open', wrap(async (url) => {
-    if (!/^(https?:|tg:|mailto:)/i.test(String(url))) throw new Error('Ссылка не разрешена');
+    if (!isAllowedExternalURL(url)) throw new Error('Разрешены только веб-ссылки и ссылки Telegram proxy');
     await shell.openExternal(url);
     log.info('APP', 'Открыта ссылка: ' + url);
     return ok();
@@ -598,6 +959,7 @@ function registerIpc() {
 
   /* обновления */
   ipcMain.handle('updates:check', wrap(async (force) => {
+    send('progress', { target: 'updates', stage: 'checking', text: 'Проверяю GitHub' });
     updateInfo = await updates.check({ force: !!force });
     pushState();
     return ok({ info: updateInfo });
@@ -610,6 +972,9 @@ function registerIpc() {
     pushState();
     return ok({ info: updateInfo });
   }));
+  ipcMain.handle('updates:shellStatus', wrap(async () => ok({ shell: shellUpdater.status() })));
+  ipcMain.handle('updates:shellInstall', wrap(async () => ok(await runShellUpdate('install'))));
+  ipcMain.handle('updates:shellRollback', wrap(async () => ok(await runShellUpdate('rollback'))));
   ipcMain.handle('updates:installAll', wrap(async () => {
     const r = await updates.updateAll({ onProgress: p => send('progress', { target: 'updates', ...p }) });
     updateInfo = await updates.check({ force: true });
@@ -620,6 +985,7 @@ function registerIpc() {
     // старый вызов — строка 'zapret'; новый — { target, version }
     const target = typeof arg === 'string' ? arg : (arg && arg.target);
     const wantVersion = typeof arg === 'object' && arg ? arg.version : null;
+    if (target === 'shell') return ok(await runShellUpdate('install'));
     if (target === 'zapret') {
       const r = await zapret.install({ version: wantVersion, onProgress: p => send('progress', { target: 'zapret', ...p }) });
       updateInfo = await updates.check({ force: true });
@@ -661,40 +1027,19 @@ function registerIpc() {
 /* ---------- автозапуск ---------- */
 function applyLoginItem(on) {
   if (!IS_WIN && process.platform !== 'darwin') return;
-  const TASK = 'YumeHazeZapretAutostart';
-  const taskRun = `"${process.execPath}" --hidden --autostart`;
   try {
     const args = [];
     if (!app.isPackaged) args.push(path.join(__dirname));
     args.push('--hidden');
-
-    // Обычная запись автозапуска (для непривилегированного режима)
-    app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args });
-
-    const ps = on
-      ? `schtasks /Create /F /RL HIGHEST /SC ONLOGON /TN '${TASK}' /TR '${taskRun}'`
-      : `schtasks /Delete /F /TN '${TASK}'`;
-    util.exec('powershell', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], { timeout: 20000 })
-      .then(r => {
-        if (on && r.ok) {
-          loginItemState = true;
-          log.info('APP', 'Автозапуск с правами администратора настроен (Планировщик заданий)');
-        } else if (!on) {
-          loginItemState = false;
-          log.info('APP', 'Автозапуск отключён');
-          // на случай, если задача не была создана — обычная запись
-          try { app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args }); } catch (_) {}
-        } else {
-          log.warn('APP', 'Планировщик недоступен, использую обычный автозапуск');
-          try { app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args }); } catch (_) {}
-          loginItemState = true;
-        }
-      })
-      .catch(() => {
-        try { app.setLoginItemSettings({ openAtLogin: !!on, path: process.execPath, args }); } catch (_) {}
-        loginItemState = !!on;
-      });
-  } catch (e) { log.warn('APP', 'Автозапуск: ' + e.message); }
+    // Use Electron's normal login item only.  In particular, do not create a
+    // highest-privilege operating-system task behind the user's back.
+    app.setLoginItemSettings({ openAtLogin: Boolean(on), path: process.execPath, args });
+    loginItemState = Boolean(on);
+    log.info('APP', on ? 'Обычный автозапуск включён' : 'Автозапуск отключён');
+  } catch (e) {
+    loginItemState = false;
+    log.warn('APP', 'Автозапуск: ' + e.message);
+  }
 }
 
 
@@ -779,6 +1124,40 @@ function runInWorker(op, payload = {}, timeout = 120000) {
 app.whenReady().then(async () => {
   initPaths();
   config.load();
+  const incomingInfo = getIncomingHandoffInfo();
+  const bootCmd = deepLinkFrom(process.argv);
+  // Only a handoff command is prepared before the window.  A direct deep link
+  // must go through runDeepLink so enabling still asks for UAC.
+  const persistentBoot = Boolean(incomingInfo.token && bootCmd && ['enable-admin', 'disable-admin'].includes(bootCmd.name));
+  // A handoff copy does not take the single-instance lock until it has
+  // connected to the original window.  For enable/disable it also saves the
+  // preference first, so every failure can be reported and rolled back.
+  const deferredLock = Boolean(incomingInfo.token);
+  if (!deferredLock && !acquireSingleInstance()) return;
+
+  const elevatedLaunch = process.argv.includes('--elevated') || Boolean(incomingInfo.token);
+  if (!elevatedLaunch && config.get().app.alwaysAdmin && !(await util.isAdmin({ force: true }))) {
+    if (await redirectToPersistentAdmin()) return;
+    if (!singleInstanceHeld) {
+      const restored = await restoreSingleInstance();
+      if (!restored) log.error('APP', 'Single-instance lock не восстановлен после неудачного UAC; исходное окно сохранено');
+    }
+  }
+  if (!await setupIncomingHandoff(incomingInfo)) return;
+
+  let bootHandled = false;
+  let bootError = null;
+  if (persistentBoot) {
+    const prepared = await preparePersistentBootCommand(bootCmd);
+    bootHandled = true;
+    if (prepared.fatal) return;
+    if (!prepared.ok) bootError = prepared.error;
+    if (incomingHandoff && incomingHandoff.failed) return;
+  }
+  if (deferredLock && !acquireSingleInstance()) {
+    await failIncomingHandoff('Не удалось получить single-instance lock для elevated-копии.');
+    return;
+  }
   log.info('APP', 'Yume Haze Zapret запускается…');
   log.info('APP', 'Пользовательские данные: ' + util.paths().userData);
 
@@ -822,9 +1201,15 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => showWindow());
 
-  const bootCmd = deepLinkFrom(process.argv);
-  if (bootCmd) setTimeout(() => runDeepLink(bootCmd), 2500);
-  else setTimeout(() => startServicesIfNeeded(), 1500);
+  if (bootError) {
+    setTimeout(() => dialog.showMessageBox(win || undefined, {
+      type: 'error',
+      title: 'Не удалось изменить постоянный запуск',
+      message: bootError
+    }), 400);
+  }
+  if (bootCmd && !bootHandled) setTimeout(() => runDeepLink(bootCmd), 2500);
+  else if (!bootCmd) setTimeout(() => startServicesIfNeeded(), 1500);
 
   // Обновления компонентов: проверяем при старте и раз в час.
   // Если включена автоустановка — Zapret и TG WS Proxy обновляются сами.
@@ -833,10 +1218,12 @@ app.whenReady().then(async () => {
     try {
       updateInfo = await updates.check({ force: !first });
       const n = updates.pendingCount(updateInfo);
+      const componentPending = [updateInfo.zapret, updateInfo.tg]
+        .filter(c => c && c.status !== 'ok' && c.status !== 'na').length;
       if (n > 0) {
-        log.info('UPD', `Доступны обновления компонентов: ${n} — ${updateInfo.zapret.status} Zapret ${updateInfo.zapret.current || '—'}→${updateInfo.zapret.latest}, ${updateInfo.tg.status} TG ${updateInfo.tg.current || '—'}→${updateInfo.tg.latest}`);
-        if (config.get().app.autoInstall) {
-          log.info('UPD', 'Автоустановка включена — обновляю компоненты');
+        log.info('UPD', `Доступны обновления: ${n} — ${updateInfo.zapret.status} Zapret ${updateInfo.zapret.current || '—'}→${updateInfo.zapret.latest}, ${updateInfo.tg.status} TG ${updateInfo.tg.current || '—'}→${updateInfo.tg.latest}`);
+        if (componentPending > 0 && config.get().app.autoInstall) {
+          log.info('UPD', 'Автоустановка включена — обновляю только компоненты');
           notify('Обновления', 'Скачиваю новые версии Zapret и TG WS Proxy…');
           const r = await updates.updateAll({ onProgress: p => send('progress', { target: 'updates', ...p }) });
           if (r.done && r.done.length) {
@@ -844,13 +1231,13 @@ app.whenReady().then(async () => {
             notify('Обновления установлены', r.done.join(', '));
             updateInfo = r.info;
           }
-        } else {
+        } else if (componentPending > 0) {
           notify('Доступны обновления', 'Откройте раздел «Обновления», чтобы установить их.');
         }
       }
       if (updates.appUpdate(updateInfo)) {
         log.info('UPD', `Новая версия оболочки: ${updateInfo.app.current} → ${updateInfo.app.latest}`);
-        notify('Новая версия Yume Haze', `Доступна ${updateInfo.app.latest}. Откройте «Обновления» → скачать установщик.`);
+        notify('Новая версия Yume Haze', `Доступна ${updateInfo.app.latest}. Откройте «Обновления» → «Обновить оболочку».`);
       }
       pushState();
     } catch (e) { log.warn('UPD', 'Проверка обновлений: ' + e.message); }
@@ -869,7 +1256,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => { quitting = true; });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && quitting) app.quit();
+  if (process.platform !== 'darwin' && (quitting || config.get().app.closeToTray === false)) app.quit();
 });
 
 app.on('will-quit', async () => {

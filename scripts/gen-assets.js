@@ -3,7 +3,7 @@
    Запуск: python3 scripts/gen_assets.py  (см. README) — здесь только проверка наличия */
 const fs = require('fs');
 const path = require('path');
-const need = ['build/icon.ico', 'renderer/assets/tray.png'];
+const need = ['res/icon.ico', 'res/icon.png', 'renderer/assets/tray.png'];
 let ok = true;
 for (const f of need) {
   const p = path.join(__dirname, '..', f);

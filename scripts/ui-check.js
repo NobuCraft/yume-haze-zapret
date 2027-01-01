@@ -127,6 +127,47 @@ function rpc(url) {
              strategyPersisted: afterStrategy.settings.zapret.strategy };
   })()`);
 
+  const customizationInfo = await evaluate(`(async () => {
+    const click = s => { const e = document.querySelector(s); if (!e) throw new Error('missing '+s); e.click(); };
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    click('[data-go="settings"]'); await sleep(300);
+    click('[data-theme-preset="neon"]'); await sleep(500);
+    const themed = await window.api.settings();
+    const themeApplied = document.documentElement.dataset.theme;
+    const select = document.querySelector('[data-custom-select="background"]');
+    select.value = 'grid'; select.dispatchEvent(new Event('change', { bubbles: true })); await sleep(500);
+    const background = (await window.api.settings()).settings.app.customization.background;
+    const choose = async (key, value) => {
+      const el = document.querySelector('[data-custom-select="'+key+'"]');
+      if (!el) throw new Error('missing custom select '+key);
+      el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); await sleep(350);
+    };
+    click('[data-theme-preset="newyear"]'); await sleep(450);
+    const holiday = await window.api.settings();
+    await choose('background', 'snow');
+    const holidayApplied = { theme: document.documentElement.dataset.theme, background: document.documentElement.dataset.bg };
+    const holidayBackground = (await window.api.settings()).settings.app.customization.background;
+    await choose('surface', 'solid');
+    await choose('fontScale', 'large');
+    await choose('sidebar', 'icons');
+    await choose('density', 'spacious');
+    const expanded = await window.api.settings();
+    const applied = { surface: document.documentElement.dataset.surface,
+      fontScale: document.documentElement.dataset.fontScale, sidebar: document.documentElement.dataset.sidebar,
+      density: document.documentElement.dataset.density };
+    click('[data-act="randomTheme"]'); await sleep(500);
+    const random = (await window.api.settings()).settings.app.customization;
+    click('[data-act="resetCustomization"]'); await sleep(500);
+    const reset = (await window.api.settings()).settings.app;
+    return { theme: themed.settings.app.customization.theme, themeApplied, background,
+             holidayTheme: holiday.settings.app.customization.theme, holidayBackground, holidayApplied,
+             randomTheme: random.theme, expanded: expanded.settings.app.customization, applied,
+             resetTheme: reset.customization.theme, resetBackground: reset.customization.background,
+             resetSurface: reset.customization.surface, resetFontScale: reset.customization.fontScale,
+             resetSidebar: reset.customization.sidebar, resetDensity: reset.customization.density,
+             resetAccent: reset.accent };
+  })()`);
+
   console.log('--- разделы');
   let bad = 0;
   for (const r of report) {
@@ -136,7 +177,20 @@ function rpc(url) {
   }
   console.log('--- версии Zapret:', JSON.stringify(versionsInfo));
   console.log('--- переключатели/кнопки:', JSON.stringify(interactionInfo));
+  console.log('--- кастомизация:', JSON.stringify(customizationInfo));
   if (!interactionInfo || interactionInfo.ipset.some(x => x.mode !== x.selected) || interactionInfo.stagedGame !== 'all' || interactionInfo.gamePersisted !== 'all' || interactionInfo.strategyPersisted !== 'general (ALT11).bat') bad++;
+  if (!customizationInfo || customizationInfo.theme !== 'neon' || customizationInfo.themeApplied !== 'neon'
+    || customizationInfo.background !== 'grid' || customizationInfo.holidayTheme !== 'newyear'
+    || customizationInfo.holidayBackground !== 'snow' || customizationInfo.holidayApplied.theme !== 'newyear'
+    || customizationInfo.holidayApplied.background !== 'snow' || !customizationInfo.randomTheme
+    || customizationInfo.expanded.surface !== 'solid' || customizationInfo.expanded.fontScale !== 'large'
+    || customizationInfo.expanded.sidebar !== 'icons' || customizationInfo.expanded.density !== 'spacious'
+    || customizationInfo.applied.surface !== 'solid' || customizationInfo.applied.fontScale !== 'large'
+    || customizationInfo.applied.sidebar !== 'icons' || customizationInfo.applied.density !== 'spacious'
+    || customizationInfo.resetTheme !== 'dream' || customizationInfo.resetBackground !== 'nebula'
+    || customizationInfo.resetSurface !== 'glass' || customizationInfo.resetFontScale !== 'normal'
+    || customizationInfo.resetSidebar !== 'full' || customizationInfo.resetDensity !== 'cozy'
+    || customizationInfo.resetAccent.join(',') !== '#b9a2ff,#ff9fcb') bad++;
   if (consoleErrors.length) { console.log('--- ошибки:', consoleErrors.slice(0, 5).join('\n')); bad++; }
   console.log(bad ? `\n✗ ИНТЕРФЕЙС: проблем ${bad}` : `\n✓ ИНТЕРФЕЙС: все ${report.length} разделов отрисованы и заполнены`);
   c.close();

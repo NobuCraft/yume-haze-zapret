@@ -1,23 +1,17 @@
 'use strict';
 /* Проверка обновлений компонентов и самой оболочки */
-const fs = require('fs');
 const path = require('path');
-const { getJson, readJson, writeJson, paths } = require('./util');
+const { readJson, writeJson, paths } = require('./util');
 const config = require('./config');
 const log = require('./logger');
 const zapret = require('./zapret');
 const tgws = require('./tgws');
+const shellUpdater = require('./shell-updater');
 
 function cacheFile() { return path.join(paths().cache, 'updates.json'); }
 
 function cmp(a, b) {
-  const pa = String(a).replace(/^v/i, '').split(/[.\-+]/).map(n => parseInt(n, 10) || 0);
-  const pb = String(b).replace(/^v/i, '').split(/[.\-+]/).map(n => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] || 0, y = pb[i] || 0;
-    if (x !== y) return x > y ? 1 : -1;
-  }
-  return 0;
+  return shellUpdater.compareVersions(a, b);
 }
 
 function updateChannelForConfig(app = {}) {
@@ -25,16 +19,16 @@ function updateChannelForConfig(app = {}) {
 }
 
 function chooseAppRelease(releases, channel = 'stable') {
-  const usable = (Array.isArray(releases) ? releases : []).filter(r => r && !r.draft);
-  if (channel === 'beta') return usable.find(r => r.prerelease) || usable.find(r => !r.prerelease) || null;
-  return usable.find(r => !r.prerelease) || null;
+  return shellUpdater.chooseAppRelease(releases, channel);
 }
 
 async function check({ force = false } = {}) {
   const cfg = config.get();
   const cached = readJson(cacheFile(), null);
   const updateChannel = updateChannelForConfig(cfg.app);
-  if (!force && cached && cached.channel === updateChannel && Date.now() - cached.at < 6 * 3600 * 1000) {
+  if (!force && cached && cached.channel === updateChannel && cached.app
+    && Object.prototype.hasOwnProperty.call(cached.app, 'signatureConfigured') && cached.shell
+    && Date.now() - cached.at < 6 * 3600 * 1000) {
     return { ...cached, cached: true };
   }
   const out = {
@@ -49,7 +43,11 @@ async function check({ force = false } = {}) {
       releases: []
     },
     tg: { current: null, latest: tgws.PINNED_VERSION, status: 'unknown', notes: '', url: '' },
-    app: { current: require('../package.json').version, latest: require('../package.json').version, status: 'ok' },
+    app: {
+      current: require('../package.json').version, latest: require('../package.json').version, status: 'ok',
+      signatureConfigured: false, hasHash: false, canInstall: false,
+      assets: { portable: null, setup: null }, installMode: shellUpdater.detectInstallMode()
+    },
     errors: []
   };
 
@@ -85,26 +83,18 @@ async function check({ force = false } = {}) {
   out.tg.status = !out.tg.current ? 'install'
     : cmp(out.tg.latest, out.tg.current) > 0 ? 'update' : 'ok';
 
-  // Stable tracks latest non-prerelease; beta opts into the newest canary prerelease.
+  // Shell releases are fetched only from the official API. Unlike component
+  // downloads, self-update never uses a third-party mirror.
   const appRepo = cfg.app.repo || null;
   if (appRepo) {
     try {
-      let rel;
-      if (updateChannel === 'beta') {
-        const releases = await getJson(`https://api.github.com/repos/${appRepo}/releases?per_page=30`);
-        rel = chooseAppRelease(releases, 'beta');
-      } else {
-        rel = await getJson(`https://api.github.com/repos/${appRepo}/releases/latest`);
-      }
-      if (rel) {
-        out.app.latest = String(rel.tag_name || '').replace(/^v/, '');
-        out.app.status = cmp(out.app.latest, out.app.current) > 0 ? 'update' : 'ok';
-        out.app.url = rel.html_url;
-        out.app.prerelease = !!rel.prerelease;
-        out.app.notes = String(rel.body || '').slice(0, 4000);
-      }
+      const rel = await shellUpdater.fetchRelease({ repo: appRepo, channel: updateChannel });
+      out.app = { ...out.app, ...shellUpdater.describeRelease(rel, {
+        current: out.app.current, channel: updateChannel, mode: shellUpdater.detectInstallMode()
+      }) };
     } catch (e) { out.errors.push('Оболочка: ' + e.message); }
   }
+  out.shell = shellUpdater.status();
 
   writeJson(cacheFile(), out);
   const pending = [out.zapret, out.tg].filter(c => c.status !== 'ok' && c.status !== 'na').length;
@@ -114,8 +104,10 @@ async function check({ force = false } = {}) {
 
 function pendingCount(info) {
   if (!info) return 0;
-  // только компоненты, которые приложение может поставить само (оболочку — вручную установщиком)
-  return [info.zapret, info.tg].filter(c => c && c.status !== 'ok' && c.status !== 'na').length;
+  // Badge includes the shell as well, but autoInstall never installs it:
+  // self-update requires a separate confirmation and an external restart job.
+  const components = [info.zapret, info.tg].filter(c => c && c.status !== 'ok' && c.status !== 'na').length;
+  return components + (info.app && info.app.status === 'update' ? 1 : 0);
 }
 
 /* Есть ли новая версия самой оболочки (проверяется по репозиторию пользователя) */

@@ -224,10 +224,14 @@ const zapret = require(path.join(ROOT, 'src/zapret'));
   });
 
   await t('Zapret по-прежнему скачивается с GitHub и обновляется', async () => {
+    // URL загрузки вынесен в отдельный модуль версий, чтобы не дублировать
+    // выбор релиза в менеджере компонентов.
     const src = fs.readFileSync(path.join(ROOT, 'src/zapret.js'), 'utf8');
-    assert.match(src, /releases\/download\/\$\{ZAPRET_VERSION\}/, 'потерян адрес релиза Flowseal');
-    assert.match(src, /github\.com\/Flowseal\/zapret-discord-youtube/, 'нет ссылки на Flowseal');
-    assert.ok(!/bundlezap/.test(src), 'не должно быть вшитого Zapret');
+    const versions = fs.readFileSync(path.join(ROOT, 'src/zapret-versions.js'), 'utf8');
+    assert.match(versions, /releases\/download\/\$\{v\}/, 'потерян адрес релиза Flowseal');
+    assert.match(versions, /Flowseal\/zapret-discord-youtube/, 'нет ссылки на Flowseal');
+    assert.match(src, /require\('\.\/zapret-versions'\)/, 'менеджер Zapret не использует модуль версий');
+    assert.ok(!/bundlezap/.test(src + versions), 'не должно быть вшитого Zapret');
     assert.ok(!fs.existsSync(path.join(ROOT, 'bundlezap')), 'папка bundlezap не удалена');
   });
 

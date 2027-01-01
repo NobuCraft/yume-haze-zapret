@@ -8,6 +8,7 @@ const https = require('https');
 const net = require('net');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const elevation = require('./elevation');
 
 const IS_WIN = process.platform === 'win32';
 let adminCache = null;
@@ -121,9 +122,15 @@ async function getJson(url, useMirror = true) {
 /* ---------- процессы ---------- */
 function exec(cmd, args, opts = {}) {
   return new Promise(resolve => {
-    // windowsHide обязателен и не должен перетираться через opts
+    // windowsHide обязателен и не должен перетираться через opts. Для
+    // диагностических PowerShell-маркеров можно запросить исходные байты;
+    // остальные вызовы по-прежнему получают UTF-8 строки.
+    const encoding = opts.encoding || 'utf8';
     execFile(cmd, args, { ...opts, windowsHide: true, timeout: opts.timeout || 15000 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, code: err ? (err.code || 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
+      const text = value => encoding === 'buffer'
+        ? (Buffer.isBuffer(value) ? value : Buffer.from(String(value || '')))
+        : String(value || '');
+      resolve({ ok: !err, code: err ? (err.code || 1) : 0, stdout: text(stdout), stderr: text(stderr), error: err ? err.message : undefined });
     });
   });
 }
@@ -186,12 +193,22 @@ async function runElevated(exe, params) {
   return exec('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', ps], { timeout: 30000 });
 }
 
-/* Повторный запуск приложения с правами администратора (окно UAC). */
-async function relaunchElevated(args, cwd) {
-  const list = args && args.length ? ` -ArgumentList ${psQuote(args.join(' '))}` : '';
-  const ps = `Start-Process -FilePath ${psQuote(process.execPath)}${list} -Verb RunAs -WorkingDirectory ${psQuote(cwd || process.cwd())}`;
-  const r = await exec('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', ps], { timeout: 60000 });
-  return { ok: r.ok && !/Canceled|cancelled|отменено/i.test(String(r.stderr || r.stdout || '')), stderr: r.stderr, stdout: r.stdout };
+function buildElevatedRelaunchCommand(args, cwd, options = {}) {
+  return elevation.buildElevatedRelaunchCommand(args, cwd, options);
+}
+
+function elevationLaunchError(result) {
+  return elevation.elevationLaunchError(result);
+}
+
+/* Starts the elevated copy without terminating this process. The caller keeps
+   its window and releases the single-instance lock only for the handoff; it
+   exits only after the new copy signals that its bundled renderer loaded. */
+async function relaunchElevated(args, cwd, options = {}) {
+  return elevation.relaunchElevated(args, cwd, {
+    ...options,
+    execImpl: options.execImpl || ((cmd, args, opts) => exec(cmd, args, opts))
+  });
 }
 
 function psQuote(s) { return `'${String(s).replace(/'/g, "''")}'`; }
@@ -369,7 +386,7 @@ function copyDirSync(src, dst) {
 module.exports = {
   tasklistCached, invalidateProcessCache,
   IS_WIN, setPaths, paths, ensureDir, readJson, writeJson, appendLine, rotateFile,
-  httpGet, getJson, downloadWithMirrors, exec, execConsole, isAdmin, runElevated, psQuote, relaunchElevated,
+  httpGet, getJson, downloadWithMirrors, exec, execConsole, isAdmin, runElevated, psQuote, relaunchElevated, buildElevatedRelaunchCommand, elevationLaunchError,
   decodeConsole, looksBroken,
   tasklist, findProcessByName, killByName, sc, serviceState, tcpProbe, freePort,
   randomHex, humanBytes, humanDuration, rmrf, findFiles,

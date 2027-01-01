@@ -27,6 +27,7 @@ const zapret = require('../src/zapret');
 const tgws = require('../src/tgws');
 const net = require('../src/net');
 const updates = require('../src/updates');
+const shellUpdater = require('../src/shell-updater');
 
 let pass = 0, fail = 0;
 function test(name, fn) {
@@ -48,7 +49,10 @@ async function atest(name, fn) {
 (async function main() {
   console.log('\n== конфигурация ==');
   const cfg = config.load();
-  test('значения по умолчанию: стратегия general.bat', () => assert.equal(cfg.zapret.strategy, 'general.bat'));
+  test('значения по умолчанию: стратегия general.bat, постоянные права выключены', () => {
+    assert.equal(cfg.zapret.strategy, 'general.bat');
+    assert.equal(cfg.app.alwaysAdmin, false);
+  });
   test('секрет 32 hex', () => assert.match(cfg.tg.secret, /^[0-9a-f]{32}$/));
   test('порт прокси 1443 (как в tg-ws-proxy)', () => assert.equal(cfg.tg.port, 1443));
   test('dc-ip по умолчанию как в проекте', () => assert.deepEqual(cfg.tg.dcIp, ['2:149.154.167.220', '4:149.154.167.220']));
@@ -58,26 +62,36 @@ async function atest(name, fn) {
     assert.equal(again.zapret.strategy, 'general (ALT11).bat');
     config.patch({ zapret: { strategy: 'general.bat' } });
   });
-  test('upgrade 2.4.2 → 2.4.5: backup схемы, старые настройки и битый JSON', () => {
+  test('upgrade 2.4.x → 2.5.0: backup, миграция appearance и восстановление JSON', () => {
     const file = config.SETTINGS_FILE();
     const original = fs.readFileSync(file);
     try {
       const legacy = JSON.parse(JSON.stringify(config.get()));
-      legacy.version = 3; // схема настроек из 2.4.2
+      legacy.version = 5; // схема настроек оболочки 2.4.x с app.appearance
       delete legacy.app.updateChannel; delete legacy.app.canaryEnabled;
+      delete legacy.app.customization;
+      legacy.app.appearance = { theme: 'forest', surface: 'solid', density: 'spacious', corners: 'square', background: 'mesh', fontScale: 'large', sidebar: 'icons' };
       legacy.zapret.ipsetMode = 'broken-mode';
       legacy.zapret.lists.user = '# old list\nlegacy.example\n';
       fs.writeFileSync(file, JSON.stringify(legacy));
       const migrated = config.load();
-      assert.equal(migrated.version, 4);
+      assert.equal(migrated.version, 7);
       assert.equal(migrated.zapret.ipsetMode, 'loaded');
       assert.equal(migrated.app.updateChannel, 'stable');
       assert.ok(migrated.app.canaryEnabled);
+      assert.equal(migrated.app.customization.theme, 'forest');
+      assert.equal(migrated.app.customization.surface, 'solid');
+      assert.equal(migrated.app.customization.density, 'spacious');
+      assert.equal(migrated.app.customization.radius, 'sharp');
+      assert.equal(migrated.app.customization.background, 'grid');
+      assert.equal(migrated.app.customization.fontScale, 'large');
+      assert.equal(migrated.app.customization.sidebar, 'icons');
+      assert.deepEqual(migrated.app.accent, ['#b9a2ff', '#ff9fcb']);
       assert.match(migrated.zapret.lists.user, /legacy\.example/, 'старый пользовательский список потерян');
-      assert.ok(fs.existsSync(file + '.bak.v3'), 'нет копии схемы v3');
+      assert.ok(fs.existsSync(file + '.bak.v5'), 'нет копии схемы v5');
       fs.writeFileSync(file, '{broken json');
       const recovered = config.load();
-      assert.equal(recovered.version, 4);
+      assert.equal(recovered.version, 7);
       assert.equal(recovered.zapret.ipsetMode, 'loaded');
       assert.match(recovered.zapret.lists.user, /legacy\.example/);
     } finally { fs.writeFileSync(file, original); config.load(); }
@@ -308,6 +322,7 @@ async function atest(name, fn) {
     assert.equal(updates.cmp('1.10.4', '1.10.3'), 1);
     assert.equal(updates.cmp('v1.11.4', '1.11.3'), 1);
     assert.equal(updates.cmp('1.9.9', '1.10.0'), -1);
+    assert.equal(updates.cmp('2.5.0', '2.5.0-beta.1'), 1);
     const releases = [
       { tag_name: 'v2.4.5-beta.1', prerelease: true },
       { tag_name: 'v2.4.4', prerelease: false },
@@ -317,6 +332,145 @@ async function atest(name, fn) {
     assert.equal(updates.chooseAppRelease(releases, 'beta').tag_name, 'v2.4.5-beta.1');
     assert.equal(updates.updateChannelForConfig({ updateChannel: 'beta', canaryEnabled: true }), 'beta');
     assert.equal(updates.updateChannelForConfig({ updateChannel: 'beta', canaryEnabled: false }), 'stable');
+    assert.equal(updates.pendingCount({ zapret: { status: 'ok' }, tg: { status: 'ok' }, app: { status: 'update' } }), 1);
+  });
+
+  test('оформление мигрирует и валидирует расширенные параметры', () => {
+    const c = config.patch({ app: { accent: ['#112233', '#445566'], customization: {
+      theme: 'forest', background: 'grid', density: 'spacious', blur: false, mascot: '☾',
+      surface: 'solid', fontScale: 'large', sidebar: 'icons'
+    } } });
+    assert.equal(c.app.customization.theme, 'forest');
+    assert.equal(c.app.customization.background, 'grid');
+    assert.equal(c.app.customization.blur, false);
+    assert.equal(c.app.customization.density, 'spacious');
+    assert.equal(c.app.customization.surface, 'solid');
+    assert.equal(c.app.customization.fontScale, 'large');
+    assert.equal(c.app.customization.sidebar, 'icons');
+    assert.equal(c.app.customization.sidebarCompact, true);
+    const invalid = config.patch({ app: { customization: { theme: 'not-a-theme', mascot: '<script>', surface: 'raw' } } });
+    assert.equal(invalid.app.customization.theme, 'dream');
+    assert.equal(invalid.app.customization.mascot, '夢');
+    assert.equal(invalid.app.customization.surface, 'glass');
+    const legacy = config.normalizeCustomization({ theme: 'neon', sidebarCompact: true }, config.defaults().app.customization);
+    assert.equal(legacy.sidebar, 'icons', 'старый boolean compact должен мигрировать в режим иконок');
+    const holiday = config.patch({ app: { customization: { theme: 'newyear', background: 'snow' } } });
+    assert.equal(holiday.app.customization.theme, 'newyear');
+    assert.equal(holiday.app.customization.background, 'snow');
+    config.reset('customization');
+  });
+
+  test('shell assets and signed-manifest feeds fail closed', () => {
+    const release = { tag_name: 'v2.5.0', prerelease: false, assets: [
+      { name: 'YumeHazeZapret-2.5.0-x64-portable.exe', browser_download_url: 'https://github.com/a' },
+      { name: 'YumeHazeZapret-2.5.0-x64-setup.exe', browser_download_url: 'https://github.com/c' },
+      { name: 'yume-haze-update-portable.json', browser_download_url: 'https://github.com/manifest-p' },
+      { name: 'yume-haze-update-setup.json', browser_download_url: 'https://github.com/manifest-s' }
+    ] };
+    const portable = shellUpdater.selectShellAsset(release, 'portable');
+    assert.equal(portable.name.endsWith('portable.exe'), true);
+    assert.equal(shellUpdater.updateManifestAssetFor(release, 'portable').name, 'yume-haze-update-portable.json');
+    assert.equal(shellUpdater.selectShellAsset(release, 'installed').name.endsWith('setup.exe'), true);
+    assert.equal(shellUpdater.safeAssetUrl('https://gh-proxy.com/https://github.com/a'), false);
+    assert.equal(shellUpdater.safeAssetUrl('http://github.com/a'), false);
+    assert.equal(shellUpdater.detectInstallMode('C:\\Custom\\app.exe', {}, 'win32', false), 'installed');
+    assert.equal(shellUpdater.detectInstallMode('C:\\Custom\\app.exe', { PORTABLE_EXECUTABLE_DIR: 'C:\\Custom' }, 'win32', false), 'portable');
+    assert.equal(shellUpdater.detectInstallMode('electron', {}, 'win32', true), 'portable');
+    const portableFile = path.join(TMP, 'portable-original.exe'); fs.writeFileSync(portableFile, 'portable');
+    assert.equal(shellUpdater.executableForMode('portable', { env: { PORTABLE_EXECUTABLE_FILE: portableFile } }), portableFile);
+    const described = shellUpdater.describeRelease(release, { current: '2.4.5', mode: 'portable' });
+    assert.equal(described.status, 'update');
+    assert.equal(described.canInstall, true);
+    assert.equal(described.hasSignedManifest, true);
+  });
+
+  test('Ed25519 manifest binds mode, channel, version, repo, URL and digest', () => {
+    const crypto = require('crypto');
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const payload = { schema: 1, appId: 'app.yumehaze.zapret', version: '2.5.1', channel: 'stable', platform: 'win32-x64', mode: 'portable',
+      fileName: 'YumeHazeZapret-2.5.1-x64-portable.exe', url: 'https://github.com/NobuCraft/yume-haze-zapret/releases/download/v2.5.1/YumeHazeZapret-2.5.1-x64-portable.exe', sha256: 'b'.repeat(64) };
+    const envelope = { payload, signature: crypto.sign(null, Buffer.from(shellUpdater.updateSecurity.canonicalJson(payload)), keys.privateKey).toString('base64') };
+    assert.equal(shellUpdater.updateSecurity.verifyManifest(envelope, { publicKey: keys.publicKey, channel: 'stable', mode: 'portable' }).version, '2.5.1');
+    assert.throws(() => shellUpdater.updateSecurity.verifyManifest(envelope, { publicKey: keys.publicKey, channel: 'beta', mode: 'portable' }), /Канал/);
+    assert.throws(() => shellUpdater.updateSecurity.verifyManifest(envelope, { publicKey: keys.publicKey, channel: 'stable', mode: 'installed' }), /режиму/);
+    const tampered = { ...envelope, payload: { ...payload, sha256: 'c'.repeat(64) } };
+    assert.throws(() => shellUpdater.updateSecurity.verifyManifest(tampered, { publicKey: keys.publicKey, channel: 'stable', mode: 'portable' }), /подпись/);
+  });
+
+  test('PE architecture читается из заголовка, а не из имени', () => {
+    const file = path.join(TMP, 'pe-fixture.exe');
+    const b = Buffer.alloc(0x200);
+    b.write('MZ', 0, 'ascii'); b.writeUInt32LE(0x80, 0x3c); b.write('PE\0\0', 0x80, 'ascii'); b.writeUInt16LE(0x14c, 0x84);
+    fs.writeFileSync(file, b);
+    assert.equal(shellUpdater.peMachine(file), 'ia32');
+    assert.throws(() => shellUpdater.assertPortableArchitecture(file, 'x64'));
+  });
+
+  test('backup сохраняет текущий EXE и его контрольную сумму', () => {
+    const current = path.join(TMP, 'current-backup-test.exe');
+    fs.writeFileSync(current, 'current-shell');
+    const backup = shellUpdater.createBackup({ currentPath: current, currentVersion: '1.2.3', mode: 'portable', backupRoot: path.join(TMP, 'backup-test') });
+    assert.equal(fs.readFileSync(backup.file, 'utf8'), 'current-shell');
+    assert.equal(shellUpdater.sha256File(backup.file), backup.sha256);
+    const installDir = path.join(TMP, 'install-backup-source');
+    fs.mkdirSync(installDir, { recursive: true }); fs.writeFileSync(path.join(installDir, 'app.exe'), 'installed-shell');
+    const installedBackup = shellUpdater.createBackup({ currentPath: path.join(installDir, 'app.exe'), currentVersion: '2.0.0', mode: 'installed', installDir, backupRoot: path.join(TMP, 'installed-backup-test') });
+    assert.equal(fs.readFileSync(installedBackup.executable, 'utf8'), 'installed-shell');
+    assert.equal(shellUpdater.sha256File(installedBackup.executable), installedBackup.sha256);
+  });
+
+  test('PowerShell job script materialized as a real file', () => {
+    const job = shellUpdater.makeJob({ jobRoot: path.join(TMP, 'script-job') });
+    const source = path.join(ROOT, 'src', 'shell-update-script.ps1');
+    const copied = shellUpdater.materializeScript(job, source);
+    assert.notEqual(copied, source);
+    assert.equal(fs.readFileSync(copied, 'utf8'), fs.readFileSync(source, 'utf8'));
+  });
+
+  await atest('self-update: signed payload, SHA-256, backup, rollback job', async () => {
+    const crypto = require('crypto');
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const current = path.join(TMP, 'transaction-current.exe');
+    const pe = Buffer.alloc(0x200);
+    pe.write('MZ', 0, 'ascii'); pe.writeUInt32LE(0x80, 0x3c); pe.write('PE\0\0', 0x80, 'ascii'); pe.writeUInt16LE(0x8664, 0x84);
+    fs.writeFileSync(current, pe);
+    const payloadName = 'YumeHazeZapret-2.0.0-x64-portable.exe';
+    const payloadHash = crypto.createHash('sha256').update(pe).digest('hex');
+    const manifestPayload = { schema: 1, appId: 'app.yumehaze.zapret', version: '2.0.0', channel: 'stable', platform: 'win32-x64', mode: 'portable',
+      fileName: payloadName, url: `https://github.com/NobuCraft/yume-haze-zapret/releases/download/v2.0.0/${payloadName}`, sha256: payloadHash };
+    const envelope = { payload: manifestPayload, signature: crypto.sign(null, Buffer.from(shellUpdater.updateSecurity.canonicalJson(manifestPayload)), keys.privateKey).toString('base64') };
+    const release = { tag_name: 'v2.0.0', prerelease: false, assets: [
+      { name: payloadName, browser_download_url: `https://github.com/NobuCraft/yume-haze-zapret/releases/download/v2.0.0/${payloadName}` },
+      { name: 'yume-haze-update-portable.json', browser_download_url: 'https://github.com/manifest.json' }
+    ] };
+    let launched = null;
+    const stateFile = path.join(TMP, 'transaction-state.json');
+    const common = {
+      platform: 'win32', allowPlatform: true, allowDev: true, currentPath: current,
+      currentVersion: '1.0.0', mode: 'portable', arch: 'x64', expectedArch: 'x64', release, stateFile,
+      workDir: path.join(TMP, 'transaction-work'), backupRoot: path.join(TMP, 'transaction-backups'), jobRoot: path.join(TMP, 'transaction-jobs'),
+      updatePublicKey: keys.publicKey, fetchManifest: async () => envelope,
+      downloadFile: async (_url, dest) => fs.writeFileSync(dest, pe),
+      launch: async job => { launched = job; }
+    };
+    const installed = await shellUpdater.install(common);
+    assert.equal(installed.ok, true);
+    assert.equal(launched.action, 'update');
+    assert.ok(fs.existsSync(installed.backup.file));
+    const state = shellUpdater.status({ ...common, currentVersion: '2.0.0' });
+    assert.equal(state.rollback.version, '1.0.0');
+    await assert.rejects(shellUpdater.rollback({ ...common, currentVersion: '2.0.0', launch: async () => { throw new Error('simulated launch failure'); } }), /simulated launch failure/);
+    assert.equal(shellUpdater.status({ ...common, currentVersion: '2.0.0' }).rollback.version, '1.0.0');
+    let rollbackJob = null;
+    const rolled = await shellUpdater.rollback({ ...common, currentVersion: '2.0.0', launch: async job => { rollbackJob = job; } });
+    assert.equal(rolled.ok, true);
+    assert.equal(rollbackJob.action, 'rollback');
+    assert.equal(rollbackJob.payloadPath, installed.backup.file);
+
+    const corrupted = { ...common, fetchManifest: async () => ({ ...envelope, payload: { ...manifestPayload, sha256: '0'.repeat(64) } }) };
+    await assert.rejects(shellUpdater.install(corrupted), /подпись/);
+    const alteredDownload = { ...common, downloadFile: async (_url, dest) => fs.writeFileSync(dest, Buffer.concat([pe, Buffer.from('tampered')])) };
+    await assert.rejects(shellUpdater.install(alteredDownload), /SHA-256/);
   });
 
   console.log('\n== журнал ==');
@@ -344,6 +498,24 @@ async function atest(name, fn) {
     assert.equal(await util.freePort(34567), false);
     srv.close();
   });
+  test('elevated relaunch запускает новый экземпляр без предварительного закрытия текущего', () => {
+    const built = util.buildElevatedRelaunchCommand(['--elevated'], 'C:\\Program Files\\Yume Haze', { pid: 1234, executable: 'C:\\Program Files\\Yume Haze\\Yume Haze Zapret.exe' });
+    const decoded = Buffer.from(built.encoded, 'base64').toString('utf16le');
+    assert.doesNotMatch(decoded, /Wait-Process|Get-Process -Id/);
+    assert.match(decoded, /Start-Process -FilePath 'C:\\Program Files\\Yume Haze\\Yume Haze Zapret.exe'/);
+    assert.match(decoded, /-Verb RunAs/);
+    assert.match(decoded, /ProgressPreference='SilentlyContinue'/);
+    assert.match(decoded, /YH_ELEVATE_ERROR_B64/);
+    assert.throws(() => util.buildElevatedRelaunchCommand(['arg with spaces'], 'C:\\app'), /недопустимые символы/);
+  });
+  await atest('elevation launcher parses explicit PowerShell success and readable UAC errors', async () => {
+    const success = await util.relaunchElevated(['--elevated'], '.', { execImpl: async (_cmd, args) => ({ ok: true, stdout: 'YH_ELEVATE_OK:4321', stderr: '' }) });
+    assert.deepStrictEqual({ ok: success.ok, pid: success.pid }, { ok: true, pid: 4321 });
+    const payload = Buffer.from('The operation was canceled by the user.', 'utf8').toString('base64');
+    const failed = await util.relaunchElevated(['--elevated'], '.', { execImpl: async () => ({ ok: false, stdout: '', stderr: `#< CLIXML\\nYH_ELEVATE_ERROR_B64:${payload}` }) });
+    assert.strictEqual(failed.ok, false);
+    assert.match(failed.error, /UAC был отменён/);
+  });
   test('человекочитаемые размеры', () => {
     assert.equal(util.humanBytes(512), '512 Б');
     assert.equal(util.humanBytes(2048), '2.00 КБ');
@@ -353,10 +525,48 @@ async function atest(name, fn) {
   console.log('\n== интерфейс ==');
   test('index.html содержит все элементы макета', () => {
     const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
-    const ids = ['orbBtn', 'stratGrid', 'pickList', 'pickResults', 'logBox', 'dcList', 'compList', 'diagList', 'histList', 'listArea', 'tgLink', 'tgSecret', 'swatches', 'ovTargets', 'svcZ', 'svcT'];
+    const ids = ['orbBtn', 'stratGrid', 'pickList', 'pickResults', 'logBox', 'dcList', 'compList', 'diagList', 'histList', 'listArea', 'tgLink', 'tgSecret', 'swatches', 'ovTargets', 'svcZ', 'svcT', 'adminPrivilegeBtn'];
     ids.forEach(id => assert.ok(html.includes(`id="${id}"`), 'нет #' + id));
     ['Обзор', 'Zapret', 'TG WS Proxy', 'Тесты', 'Обновления', 'Журнал', 'Настройки', 'О программе']
       .forEach(t => assert.ok(html.includes(t), 'нет раздела ' + t));
+    assert.ok(html.includes('data-act="togglePersistentAdmin"'), 'нет кнопки постоянного запуска с правами');
+  });
+  test('иконка трея включена в исходники и есть резервная иконка', () => {
+    const tray = path.join(ROOT, 'renderer', 'assets', 'tray.png');
+    assert.ok(fs.existsSync(tray), 'renderer/assets/tray.png отсутствует');
+    assert.ok(fs.readFileSync(tray).subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'tray.png не является PNG');
+    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    assert.ok(main.includes("path.join(__dirname, 'res', 'icon.png')"), 'нет резервной иконки');
+    assert.ok(main.includes('icon.setContextMenu(menu)'), 'контекстное меню не назначается трею');
+    assert.ok(main.includes("tray.on('click', () => showWindow())"), 'левый клик трея не открывает окно');
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.ok(pkg.build.files.includes('renderer/assets/tray.png') || pkg.build.files.includes('renderer/**/*'), 'tray.png не попадает в app.asar');
+  });
+  test('повышенный запуск подтверждает готовность renderer до закрытия старого экземпляра', () => {
+    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    const renderer = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+    assert.ok(main.includes('releaseSingleInstance()'), 'не освобождается lock для нового процесса');
+    assert.ok(main.includes('runOutgoingHandoff'), 'нет координации handoff');
+    assert.ok(main.includes("ipcMain.handle('app:ui-ready'"), 'нет явного IPC готовности UI');
+    assert.ok(renderer.includes('api.uiReady()'), 'renderer не подтверждает инициализацию');
+    assert.ok(main.includes('Текущее окно сохранено'), 'при неудаче старое окно не сохраняется');
+    assert.ok(!main.includes("once('did-finish-load', signalElevationHandoff)"), 'READY не должен приходить до инициализации renderer');
+  });
+  test('постоянные права используют стандартный UAC без Task Scheduler', () => {
+    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    const diagnostics = fs.readFileSync(path.join(ROOT, 'src', 'elevation.js'), 'utf8');
+    const preference = fs.readFileSync(path.join(ROOT, 'src', 'persistent-admin.js'), 'utf8');
+    assert.ok(main.includes("requestElevation('enable-admin')"), 'включение не использует стандартный UAC');
+    assert.ok(main.includes('path.dirname(process.execPath)'), 'WorkingDirectory должен быть каталогом EXE');
+    assert.ok(main.includes('persistentAdmin.savePersistentAdmin'), 'настройка должна сохраняться через проверяемый модуль');
+    assert.ok(!main.includes('schtasks'), 'рабочий путь не должен запускать schtasks');
+    assert.ok(!main.includes('Register-ScheduledTask'), 'рабочий путь не должен регистрировать задачу');
+    assert.ok(!main.includes('persistentAdmin.changePersistentAdmin'), 'старая задача не должна вызываться');
+    assert.ok(!main.includes('--persistent-start'), 'старый scheduled-путь не должен использоваться');
+    assert.ok(!preference.includes('Register-ScheduledTask') && !preference.includes('Get-Acl'), 'модуль настройки не должен содержать task/ACL-операций');
+    assert.ok(main.includes('app.setLoginItemSettings'), 'автозапуск должен использовать обычный login item');
+    assert.ok(diagnostics.includes('-Verb RunAs'), 'UAC должен использовать RunAs');
+    assert.ok(diagnostics.includes('-WorkingDirectory'), 'UAC должен получить WorkingDirectory');
   });
   test('app.js вызывает только существующие IPC-методы', () => {
     const preload = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8');

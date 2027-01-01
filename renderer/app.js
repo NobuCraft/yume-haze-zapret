@@ -80,11 +80,13 @@ function syncHiddenFlag() {
 }
 
 /* ---------------- состояние ---------------- */
-let S = { zapret: null, tg: null, settings: null, logs: [], update: 0 };
+let S = { zapret: null, tg: null, settings: null, logs: [], update: 0, shellUpdate: null, admin: false, persistentAdminSupported: null, persistentAdminReason: '' };
 let lastTest = null;         // последний быстрый тест
 let testRunning = false;
 let pickState = { selected: new Set(), results: [], running: false };
 let ui = { page: 'overview', sfilter: 'all', listKind: 'user', logFilter: { source: 'all', q: '' }, pmode: 'fast', channel: 'stable', editList: {}, showSecret: false, tgPings: [], gameDirty: false, ipsetBusy: false };
+
+YHCustomization.mount();
 
 /* ---------------- тосты ---------------- */
 function toast(title, body = '', kind = 'ok', ms = 4200) {
@@ -162,6 +164,8 @@ function setTab(spec) {
 }
 
 document.addEventListener('click', async e => {
+  const themePreset = e.target.closest('[data-theme-preset]');
+  if (themePreset) { await chooseThemePreset(themePreset.dataset.themePreset); return; }
   const navBtn = e.target.closest('[data-go]');
   if (navBtn) {
     go(navBtn.dataset.go, { tab: navBtn.dataset.tabgo });
@@ -238,7 +242,7 @@ document.addEventListener('click', async e => {
     $$('.sw').forEach(b => b.classList.toggle('on', b === sw));
     applyAccent(a1, a2);
     const r = await api.patchSettings({ app: { accent: [a1, a2] } });
-    if (r && r.ok) { S.settings = r.settings; }
+    if (r && r.ok) { S.settings = r.settings; syncSettingsUI(); }
     else { applyAccent(...oldAccent); syncSettingsUI(); toast('Не удалось сохранить тему', (r && r.error) || 'Попробуй ещё раз', 'err'); }
     return;
   }
@@ -264,7 +268,7 @@ async function setUpdateChannel(v) {
   if (!['stable', 'beta'].includes(v)) return;
   if (v === 'beta' && S.settings && S.settings.app.canaryEnabled === false) {
     $$('[data-seg="channel"] button').forEach(b => b.classList.toggle('on', b.dataset.v === 'stable'));
-    toast('Canary отключён флагом', 'Включите «Разрешить beta/canary» в настройках обновлений.', 'warn');
+    toast('Beta отключён флагом', 'Включите «Разрешить Beta-релизы» в настройках обновлений.', 'warn');
     return;
   }
   const old = (S.settings && S.settings.app.updateChannel) || 'stable';
@@ -277,7 +281,7 @@ async function setUpdateChannel(v) {
   S.settings = r.settings; ui.channel = v;
   const checked = await api.updates.check(true);
   if (checked && checked.ok) renderUpdates(checked.info);
-  toast(v === 'beta' ? 'Canary-канал включён' : 'Стабильный канал включён', v === 'beta' ? 'Проверяются предварительные релизы; можно вернуться на stable.' : 'Предварительные версии больше не предлагаются.');
+  toast(v === 'beta' ? 'Beta-канал включён' : 'Stable-канал включён', v === 'beta' ? 'Проверяются предварительные релизы; можно вернуться на Stable.' : 'Предварительные версии больше не предлагаются.');
 }
 
 $('#stratSearch').addEventListener('input', renderStrategies);
@@ -288,6 +292,21 @@ $('#listArea').addEventListener('input', () => {
   ui.editList[ui.listKind] = $('#listArea').value;
   const n = $('#listArea').value.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).length;
   $('#listInfo').textContent = `${n} записей · ${new Blob([$('#listArea').value]).size} байт`;
+});
+
+document.addEventListener('change', async e => {
+  const select = e.target.closest('[data-custom-select]');
+  if (select) { await updateCustomization(select.dataset.customSelect, select.value); return; }
+  if (e.target.closest('[data-custom-color]')) await saveAccentFromInputs();
+});
+document.addEventListener('input', e => {
+  const color = e.target.closest('[data-custom-color]');
+  if (!color || !S.settings) return;
+  const a1 = $('[data-custom-color="a1"]'), a2 = $('[data-custom-color="a2"]');
+  if (a1 && a2) {
+    document.documentElement.style.setProperty('--a1', a1.value);
+    document.documentElement.style.setProperty('--a2', a2.value);
+  }
 });
 
 $('#orbBtn').addEventListener('click', async () => {
@@ -316,15 +335,22 @@ $('#orbBtn').addEventListener('click', async () => {
 function getPath(obj, path) {
   return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 }
+function setPath(obj, path, value) {
+  const keys = path.split('.');
+  let cur = obj;
+  keys.forEach((key, i) => {
+    if (i === keys.length - 1) cur[key] = value;
+    else { if (!cur[key] || typeof cur[key] !== 'object') cur[key] = {}; cur = cur[key]; }
+  });
+  return obj;
+}
+
 async function toggleSetting(btn) {
   const path = btn.dataset.tgl;
   const cur = !!getPath(S.settings, path);
   const next = !cur;
   btn.classList.toggle('on', next);
-  const payload = {};
-  const [sec, key] = path.split('.');
-  if (!payload[sec]) payload[sec] = {};
-  payload[sec][key] = next;
+  const payload = setPath({}, path, next);
   const r = await api.patchSettings(payload);
   if (r && r.ok) {
     S.settings = r.settings;
@@ -337,9 +363,61 @@ async function toggleSetting(btn) {
       if (action && action.ok === false) { toast('Настройка сохранена, но файл Zapret не изменён', action.error, 'warn'); }
       else toast(next ? 'Автообновление списков включено' : 'Автообновление списков выключено', 'utils\\check_updates.enabled');
     }
-    if (path === 'app.animations') document.documentElement.dataset.anim = next ? '' : 'off';
   } else toast('Не удалось сохранить настройку', (r && r.error) || 'Попробуй ещё раз', 'err');
   syncSettingsUI();
+}
+
+function applyCustomization() {
+  if (!S.settings) return;
+  YHCustomization.apply(S.settings);
+  YHCustomization.sync(S.settings);
+}
+
+async function saveCustomization(patch) {
+  if (!S.settings) return false;
+  const r = await api.patchSettings({ app: patch });
+  if (r && r.ok) {
+    S.settings = r.settings;
+    syncSettingsUI();
+    return true;
+  }
+  syncSettingsUI();
+  toast('Не удалось сохранить оформление', (r && r.error) || 'Попробуй ещё раз', 'err');
+  return false;
+}
+
+async function chooseThemePreset(id) {
+  const theme = YHCustomization.THEMES[id];
+  if (!theme) return;
+  const saved = await saveCustomization({ customization: { theme: id }, accent: [theme.a1, theme.a2] });
+  if (saved) toast('Тема применена', theme.label);
+}
+
+async function updateCustomization(key, value) {
+  if (!key || value == null) return;
+  const saved = await saveCustomization({ customization: { [key]: value } });
+  if (saved) toast('Оформление обновлено', key);
+}
+
+async function saveAccentFromInputs() {
+  const a1 = $('[data-custom-color="a1"]'), a2 = $('[data-custom-color="a2"]');
+  if (!a1 || !a2) return;
+  const saved = await saveCustomization({ accent: [a1.value, a2.value] });
+  if (saved) toast('Акцент сохранён', `${a1.value} · ${a2.value}`);
+}
+
+async function randomTheme() {
+  const patch = YHCustomization.randomPatch();
+  if (await saveCustomization(patch)) toast('Случайный образ готов', 'Можно вернуть пресет или сбросить оформление');
+}
+
+async function resetCustomization() {
+  const r = await api.resetSettings('customization');
+  if (r && r.ok) {
+    S.settings = r.settings;
+    syncSettingsUI();
+    toast('Оформление сброшено', 'Вернулись значения по умолчанию');
+  } else toast('Не удалось сбросить оформление', (r && r.error) || '', 'err');
 }
 
 function syncSettingsUI() {
@@ -349,7 +427,7 @@ function syncSettingsUI() {
   $$('[data-seg="channel"] button').forEach(b => { b.classList.toggle('on', b.dataset.v === updateChannel); b.disabled = b.dataset.v === 'beta' && S.settings.app.canaryEnabled === false; });
   const accent = (S.settings.app.accent || []).join(',');
   $$('.sw').forEach(b => b.classList.toggle('on', b.dataset.a.replace(/\s/g, '') === accent));
-  document.documentElement.dataset.anim = S.settings.app.animations ? '' : 'off';
+  applyCustomization();
 }
 
 function applyAccent(a1, a2) {
@@ -375,9 +453,26 @@ function showAdminBanner() {
 }
 async function askElevate(action = 'start') {
   const r = await api.elevate(action);
-  if (r && r.ok && r.restarted) toast('Перезапуск с правами администратора', 'Zapret включится автоматически', 'ok', 5000);
-  else toast('Права не получены', (r && r.error) || 'Можно запустить программу вручную от имени администратора', 'warn', 8000);
+  if (r && r.ok && r.alreadyElevated) toast('Уже запущено с правами администратора', 'Перезапуск не требуется', 'info', 5000);
+  else if (r && r.ok && r.restarted) toast('Перезапуск с правами администратора', 'Zapret включится автоматически', 'ok', 5000); else toast('Права не получены', (r && r.error) || 'Текущее окно сохранено; повторите попытку', 'warn', 8000);
   return r;
+}
+
+function syncAdminPrivilegeUI() {
+  const button = $('#adminPrivilegeBtn'), hint = $('#adminPrivilegeHint');
+  if (!button) return;
+  const enabled = !!(S.settings && S.settings.app && S.settings.app.alwaysAdmin);
+  const unsupported = S.persistentAdminSupported === false;
+  // An enabled but unelevated instance can still ask for UAC on its next launch.
+  button.disabled = !enabled && unsupported;
+  button.textContent = enabled ? 'Отключить' : unsupported ? 'Недоступно' : 'Включить';
+  if (hint) hint.textContent = enabled
+    ? (S.admin
+      ? 'Включено: приложение работает с правами администратора'
+      : 'Включено: при следующем обычном запуске будет показан UAC')
+    : unsupported
+      ? (S.persistentAdminReason || 'Повышение доступно только в Windows')
+      : 'При включении появится стандартный запрос UAC Windows';
 }
 /* Обработка ответа IPC, где может прийти требование UAC */
 async function handleAdminResult(r, { action = 'start', silentOk = false } = {}) {
@@ -518,6 +613,17 @@ function humanSize(n) {
 async function doAction(name, btn) {
   switch (name) {
     /* --- общее --- */
+    case 'togglePersistentAdmin': {
+      const r = await withBtn(btn, () => api.togglePersistentAdmin());
+      if (r && r.ok && r.restarted) toast('Elevated-копия готова', 'Исходное окно закрыто после подтверждения интерфейса.', 'info', 7000);
+      else if (r && r.ok && r.enabled) { toast('Постоянный запуск включён', 'При следующем обычном запуске Windows покажет стандартный UAC.', 'ok', 7000); await loadState(); }
+      else if (r && r.ok && r.enabled === false) { toast('Постоянный запуск отключён', 'Автоматический elevated-запуск отключён.', 'ok', 7000); await loadState(); }
+      else {
+        toast('Не удалось изменить режим запуска', (r && r.error) || 'Текущее окно сохранено. Повторите попытку и подтвердите UAC.', 'err', 10000);
+        await loadState();
+      }
+      break;
+    }
     case 'startTest': {
       const engineLabel = (S.zapret && S.zapret.engine) || 'winws.exe';
       toast('Проверяю запуск…', `${engineLabel} будет запущен с выводом ошибок в журнал`, 'info', 3000);
@@ -737,6 +843,10 @@ async function doAction(name, btn) {
       break;
     }
 
+    /* --- оформление --- */
+    case 'randomTheme': await randomTheme(); break;
+    case 'resetCustomization': await resetCustomization(); break;
+
     /* --- обновления --- */
     case 'updCheck': {
       const r = await withBtn(btn, () => api.updates.checkComponents(true));
@@ -754,10 +864,33 @@ async function doAction(name, btn) {
     }
     case 'updApp': {
       const r = await withBtn(btn, () => api.updates.checkComponents(true));
+      if (r && r.ok) renderUpdates(r.info);
       const A = (r && r.ok && r.info && r.info.app) || null;
-      if (A && A.url) { api.openExternal(A.url); toast('Открываю страницу релиза', A.status === 'update' ? 'Доступна версия ' + A.latest : 'Установлена последняя версия'); }
-      else { api.openExternal('https://github.com/NobuCraft/yume-haze-zapret/releases/latest'); toast('Открываю релизы', 'Страница загрузки установщика'); }
+      if (A && A.status === 'update') {
+        if (!A.signatureConfigured) {
+          toast('Проверка издателя недоступна', 'В этой сборке не настроен закреплённый ключ подписи обновлений', 'warn', 10000);
+          break;
+        }
+        if (!A.hasSignedManifest) { toast('Нет подписанного манифеста', 'Релиз должен содержать подписанный манифест для этой сборки', 'warn', 9000); break; }
+        if (!confirm(`Установить Yume Haze ${A.latest}?\n\nБудет создана резервная копия текущей версии. Приложение перезапустится.`)) break;
+        const installed = await withBtn(btn, () => api.updates.installShell());
+        if (installed && installed.ok) toast('Обновление подготовлено', `Версия ${installed.version}. Приложение перезапустится`);
+        else toast('Не удалось подготовить обновление', (installed && installed.error) || 'Проверьте подпись и файлы релиза', 'err', 12000);
+      } else if (A && A.url) {
+        api.openExternal(A.url); toast('Открываю страницу релиза', 'Установлена последняя версия канала');
+      } else {
+        api.openExternal('https://github.com/NobuCraft/yume-haze-zapret/releases/latest'); toast('Открываю релизы', 'Страница загрузки установщика');
+      }
       loadState();
+      break;
+    }
+    case 'updRollback': {
+      const shell = S.shellUpdate || (updateCache && updateCache.shell);
+      if (!shell || !shell.rollback) { toast('Откат недоступен', 'Резервная копия не найдена', 'warn'); break; }
+      if (!confirm(`Вернуть оболочку к версии ${shell.rollback.version}?\n\nТекущая версия будет сохранена отдельной копией.`)) break;
+      const r = await withBtn(btn, () => api.updates.rollbackShell());
+      if (r && r.ok) toast('Откат подготовлен', `Версия ${r.version}. Приложение перезапустится`);
+      else toast('Не удалось выполнить откат', (r && r.error) || 'Резервная копия повреждена', 'err', 10000);
       break;
     }
     case 'verRefresh': {
@@ -1257,6 +1390,7 @@ function summaryUpdates(info) {
   const part = [];
   if (info.zapret) part.push(`Zapret ${info.zapret.current || '—'} → ${info.zapret.latest}`);
   if (info.tg) part.push(`TG ${info.tg.current || '—'} → ${info.tg.latest}`);
+  if (info.app && info.app.status === 'update') part.push(`Оболочка ${info.app.current} → ${info.app.latest}`);
   return part.join(' · ');
 }
 
@@ -1336,12 +1470,13 @@ function renderUpdates(info) {
     $('#updTitle').textContent = 'Проверка обновлений';
     $('#updSub').textContent = 'Нажмите «Проверить», чтобы запросить GitHub';
   } else {
-    const pending = [i.zapret, i.tg].filter(c => c && c.status !== 'ok');
-    $('#updTitle').textContent = pending.length ? `Доступно обновлений: ${pending.length}` : 'Всё актуально';
+    const pending = [i.zapret, i.tg].filter(c => c && c.status !== 'ok').length;
+    const total = pending + (i.app && i.app.status === 'update' ? 1 : 0);
+    $('#updTitle').textContent = total ? `Доступно обновлений: ${total}` : 'Всё актуально';
     $('#updSub').textContent = 'Последняя проверка: ' + new Date(i.at).toLocaleTimeString('ru-RU') + ' · ' + summaryUpdates(i);
     const badge = $('#updBadge');
-    badge.textContent = pending.length;
-    badge.hidden = !pending.length;
+    badge.textContent = total;
+    badge.hidden = !total;
   }
 
   const comp = (title, sub, cur, latest, status, notes, url, act) => `
@@ -1365,18 +1500,21 @@ function renderUpdates(info) {
   // сама оболочка: проверяем релизы в репозитории пользователя
   const A = (i && i.app) || null;
   const appStatus = A ? A.status : 'ok';
-  const appUrl = (A && A.url) || 'https://github.com/NobuCraft/yume-haze-zapret/releases/latest';
+  const shell = S.shellUpdate || (i && i.shell) || {};
+  const rollback = shell.rollback || null;
+  const signing = A && A.url && A.signatureConfigured === false ? ' · подпись не настроена' : '';
   $('#compList').innerHTML =
     `<div class="comp">
       <div class="ico">${icon('home')}</div>
       <div class="info"><b>Yume Haze Zapret (оболочка) ${appStatus === 'update'
           ? '<span class="chip" style="background:rgba(255,207,122,.18);color:#ffe0a5">доступна новая версия</span>'
           : '<span class="chip on">актуально</span>'}</b>
-        <span>Обновления проверяются по репозиторию NobuCraft/yume-haze-zapret · установщик скачивается с GitHub</span></div>
+        <span>GitHub · Ed25519 + SHA-256 · ${esc(shell.mode || 'portable')}${esc(signing)}</span></div>
       <div class="ver"><b>${esc((A && A.current) || '—')}</b>→ ${esc((A && A.latest) || '—')}</div>
       <div class="btns">
-        <button class="btn sm ghost" data-act="linkRelease">Скачать установщик</button>
-        <button class="btn sm ${appStatus === 'update' ? 'pri' : ''}" data-act="updApp">${appStatus === 'update' ? 'Открыть установщик' : 'Проверить'}</button>
+        <button class="btn sm ghost" data-act="linkRelease">Релизы</button>
+        <button class="btn sm ${appStatus === 'update' ? 'pri' : ''}" data-act="updApp">${appStatus === 'update' ? 'Обновить оболочку' : 'Проверить'}</button>
+        <button class="btn sm ghost" data-act="updRollback" ${rollback ? '' : 'disabled'} title="${rollback ? `Вернуть к ${esc(rollback.version)}` : 'Резервная копия не найдена'}">${rollback ? `Откат к ${esc(rollback.version)}` : 'Откат'}</button>
       </div>
     </div>` +
     comp('Zapret', z && z.installed ? z.dir : 'Flowseal/zapret-discord-youtube · обход DPI', i ? i.zapret.current : (z && z.version), i ? i.zapret.latest : (z && z.expectedVersion), i ? i.zapret.status : (z && z.installed ? 'ok' : 'install'), i && i.zapret.notes, i && i.zapret.url, 'installZapret') +
@@ -1448,10 +1586,11 @@ async function loadState() {
   const r = await api.state();
   if (!r.ok) return;
   const first = !S.zapret;
-  S.zapret = r.zapret; S.tg = r.tg; S.settings = r.settings; S.logs = r.logs; S.update = r.update;
+  S.zapret = r.zapret; S.tg = r.tg; S.settings = r.settings; S.logs = r.logs; S.update = r.update; S.admin = !!r.admin; S.persistentAdminSupported = r.persistentAdminSupported; S.persistentAdminReason = r.persistentAdminReason || '';
+  syncAdminPrivilegeUI();
+  if (r.shellUpdate) S.shellUpdate = r.shellUpdate;
+  applyCustomization();
   if (first) {
-    applyAccent(...(S.settings.app.accent || ['#b9a2ff', '#ff9fcb']));
-    document.documentElement.dataset.anim = S.settings.app.animations ? '' : 'off';
     (S.zapret.strategies || []).forEach(s => pickState.selected.add(s.file));
     renderPickList();
     syncSettingsUI();
@@ -1488,9 +1627,12 @@ function refreshDynamic() {
 
 /* ---------------- события из main ---------------- */
 api.onState(st => {
-  S.zapret = st.zapret; S.tg = st.tg; S.settings = st.settings;
+  S.zapret = st.zapret; S.tg = st.tg; S.settings = st.settings; S.admin = !!st.admin; S.persistentAdminSupported = st.persistentAdminSupported; S.persistentAdminReason = st.persistentAdminReason || '';
+  syncAdminPrivilegeUI();
   S.logs = st.logs || S.logs;
   S.update = st.update || 0;
+  if (st.shellUpdate) S.shellUpdate = st.shellUpdate;
+  if (S.settings) YHCustomization.apply(S.settings);
   if (!uiVisible()) { S.dirty = true; return; }   // свёрнуто — отрисовываем при возврате
   const badge = $('#updBadge');
   if (badge && badge.hidden === !!S.update) {
@@ -1530,10 +1672,11 @@ api.onLogBatch(batch => {
 $('#verSearch') && $('#verSearch').addEventListener('input', () => renderVersions());
 
 api.onProgress(p => {
-  const label = p.target === 'zapret' ? 'Zapret' : p.target === 'tg' ? 'TG WS Proxy' : 'Компоненты';
+  const label = p.target === 'shell' ? 'Оболочка' : p.target === 'zapret' ? 'Zapret' : p.target === 'tg' ? 'TG WS Proxy' : 'Компоненты';
   if (ui.page === 'updates') {
     const t = $('#updSub');
-    if (t) t.textContent = `${label}: ${p.text || ''} ${p.pct ? p.pct + '%' : ''}`;
+    const pct = p.pct === undefined ? p.percent : p.pct;
+    if (t) t.textContent = `${label}: ${p.text || p.stage || ''}${pct !== undefined ? ` ${pct}%` : ''}`;
   }
 });
 
@@ -1620,6 +1763,10 @@ $('#adminBanner') && $('#adminBanner').addEventListener('click', e => {
     if ($('#tbVer')) $('#tbVer').textContent = info.version;
     if ($('#abVer')) $('#abVer').textContent = info.version;
     S.admin = !!info.admin;
+    S.persistentAdminSupported = info.persistentAdminSupported;
+    S.persistentAdminReason = info.persistentAdminReason || '';
+    syncAdminPrivilegeUI();
+    if (info.shellUpdate) S.shellUpdate = info.shellUpdate;
     if (!info.admin) showAdminBanner();
     else { const el = $('#adminBanner'); if (el) el.hidden = true; }
   }
@@ -1650,4 +1797,12 @@ $('#adminBanner') && $('#adminBanner').addEventListener('click', e => {
       if (el) el.textContent = dur(Date.now() - (S.zapret.startedAt || Date.now()));
     }
   }, 1000);
-})();
+  // did-finish-load only means that HTML arrived.  This signal is sent after
+  // info/state have loaded and the initial page has been rendered.
+  const ready = await api.uiReady();
+  if (!ready || !ready.ok) throw new Error((ready && ready.error) || 'Main не подтвердил готовность интерфейса');
+})().catch(async e => {
+  console.error('Yume Haze UI initialization failed:', e);
+  try { await api.uiFailed(e && e.message ? e.message : String(e)); } catch (_) {}
+  toast('Ошибка инициализации интерфейса', e && e.message ? e.message : String(e), 'err', 10000);
+});

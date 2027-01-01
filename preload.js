@@ -21,7 +21,10 @@ contextBridge.exposeInMainWorld('api', {
   zapretVersions: (force) => call('zapret:versions', force),
   zapretSetChannel: (version) => call('zapret:setChannel', version),
   elevate: action => call('app:elevate', action),
+  togglePersistentAdmin: () => call('app:togglePersistentAdmin'),
   state: () => call('app:state'),
+  uiReady: () => call('app:ui-ready'),
+  uiFailed: message => call('app:ui-failed', String(message || 'Неизвестная ошибка renderer')),
   onState: fn => on('state', fn),
   onLog: fn => on('log', fn),
   onLogBatch: fn => on('logBatch', fn),
@@ -113,7 +116,10 @@ contextBridge.exposeInMainWorld('api', {
     check: force => call('updates:check', force),
     checkComponents: force => call('updates:checkComponents', force),
     install: target => call('updates:install', target),
-    installAll: () => call('updates:installAll')
+    installAll: () => call('updates:installAll'),
+    shellStatus: () => call('updates:shellStatus'),
+    installShell: () => call('updates:shellInstall'),
+    rollbackShell: () => call('updates:shellRollback')
   },
 
   /* журнал */

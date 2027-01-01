@@ -1,7 +1,7 @@
 {
   "name": "yume-haze-zapret",
   "productName": "Yume Haze Zapret",
-  "version": "2.4.5",
+  "version": "2.5.2",
   "description": "Графическая оболочка для Zapret (Flowseal) и TG WS Proxy",
   "main": "main.js",
   "author": {
@@ -19,7 +19,10 @@
     "dist:portable": "electron-builder --win portable --x64",
     "pack": "electron-builder --win --dir",
     "test:versions": "node scripts/versions-test.js",
+    "update:payload": "node scripts/create-shell-update-payload.js",
+    "update:sign": "node scripts/sign-shell-update-manifest.js",
     "test:smoke": "xvfb-run -a node scripts/electron-smoke.js",
+    "test:elevation": "node scripts/elevation-test.js",
     "lint": "node scripts/lint.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "audit": "npm audit --omit=dev"
@@ -44,7 +47,9 @@
       "main.js",
       "preload.js",
       "src/**/*",
+      "src/assets/strategies.js",
       "renderer/**/*",
+      "renderer/assets/tray.png",
       "res/icon.ico",
       "res/icon.png",
       "package.json"
@@ -65,14 +70,15 @@
         }
       ],
       "icon": "res/icon.ico",
-      "requestedExecutionLevel": "asInvoker"
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "artifactName": "YumeHazeZapret-${version}-${arch}-setup.${ext}",
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowElevation": true,
-      "allowToChangeInstallationDirectory": true,
+      "allowToChangeInstallationDirectory": false,
       "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
       "shortcutName": "Yume Haze Zapret",
@@ -81,12 +87,14 @@
       "runAfterFinish": true,
       "installerIcon": "res/icon.ico",
       "uninstallerIcon": "res/icon.ico",
-      "installerHeaderIcon": "res/icon.ico"
+      "installerHeaderIcon": "res/icon.ico",
+      "script": "installer.nsi",
+      "include": "installer.nsh"
     },
     "portable": {
       "artifactName": "YumeHazeZapret-${version}-${arch}-portable.${ext}",
       "requestExecutionLevel": "user",
-      "unpackDirName": "YumeHazeZapret"
+      "unpackDirName": "YumeHazeZapret-251-newyear"
     }
   },
   "homepage": "https://github.com/NobuCraft/yume-haze-zapret",

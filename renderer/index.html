@@ -28,6 +28,8 @@ body{
   font-family:var(--font); color:var(--txt); background:var(--bg); overflow:hidden;
   -webkit-font-smoothing:antialiased; font-size:14px;
 }
+html[data-font-scale="small"] #app{zoom:.94}
+html[data-font-scale="large"] #app{zoom:1.06}
 button{font-family:inherit;font-size:inherit;color:inherit;background:none;border:0;cursor:pointer}
 input,textarea,select{font-family:inherit;font-size:inherit;color:inherit}
 ::-webkit-scrollbar{width:10px;height:10px}
@@ -546,6 +548,98 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
 .notes{font-family:var(--mono);font-size:11.5px;line-height:1.65;color:#cfcadd;white-space:pre-wrap;max-height:44vh;overflow:auto;
   background:rgba(6,5,12,.6);border:1px solid var(--line);border-radius:10px;padding:12px}
 
+/* ---------- расширенная кастомизация ---------- */
+.haze{transition:opacity .25s,background .25s}
+html[data-bg="none"] .haze{opacity:0}
+html[data-bg="grid"] .haze{
+  background-image:linear-gradient(rgba(185,162,255,.09) 1px,transparent 1px),linear-gradient(90deg,rgba(185,162,255,.09) 1px,transparent 1px);
+  background-size:32px 32px;background-color:transparent
+}
+html[data-bg="aurora"] .haze{
+  background:radial-gradient(700px 300px at 10% 0%,rgba(95,227,176,.22),transparent 65%),radial-gradient(700px 400px at 90% 20%,rgba(124,196,255,.18),transparent 65%),radial-gradient(800px 400px at 50% 110%,rgba(185,162,255,.16),transparent 65%)
+}
+html[data-bg="stars"] .haze{
+  background-image:radial-gradient(circle,rgba(255,255,255,.8) 0 1px,transparent 1.5px),radial-gradient(circle,rgba(185,162,255,.7) 0 1px,transparent 1.5px),radial-gradient(circle,rgba(255,159,203,.55) 0 1px,transparent 1.5px);
+  background-size:97px 97px,143px 143px,211px 211px;background-position:0 0,37px 61px,83px 19px
+}
+html[data-bg="snow"] .haze{
+  background-image:radial-gradient(circle,rgba(255,255,255,.9) 0 1px,transparent 1.8px),radial-gradient(circle,rgba(225,242,255,.78) 0 1.5px,transparent 2.2px),radial-gradient(circle,rgba(255,255,255,.7) 0 1px,transparent 1.8px),radial-gradient(700px 360px at 50% 0%,rgba(229,189,109,.09),transparent 72%);
+  background-size:83px 83px,137px 137px,191px 191px,100% 100%;background-position:0 0,35px 17px,61px 43px,0 0;
+  animation:snowfall 22s linear infinite
+}
+@keyframes snowfall{to{background-position:0 420px,35px 557px,61px 613px,0 0}}
+html[data-theme="newyear"] .mini-logo,html[data-theme="newyear"] .mark{box-shadow:0 0 24px rgba(229,189,109,.36)}
+html[data-blur="off"] .card,html[data-blur="off"] .modal,html[data-blur="off"] .toast,html[data-blur="off"] .modal-bg{backdrop-filter:none}
+html[data-density="compact"] .wrap{padding:14px 18px 24px}
+html[data-density="compact"] .card{padding:13px}
+html[data-density="compact"] .set{padding:7px 0}
+html[data-density="compact"] .nav button{padding-top:7px;padding-bottom:7px}
+html[data-density="compact"] .svc{padding:9px 11px}
+html[data-density="spacious"] .wrap{padding:30px 34px 48px}
+html[data-density="spacious"] .card{padding:23px}
+html[data-density="spacious"] .set{padding:14px 0}
+html[data-density="spacious"] .nav button{padding-top:12px;padding-bottom:12px}
+html[data-density="spacious"] .svc{padding:17px 18px}
+html[data-sidebar="compact"] .side{width:196px;flex-basis:196px;padding:14px 9px 10px}
+html[data-sidebar="compact"] .nav button{gap:8px;padding-left:9px;padding-right:8px}
+html[data-sidebar="icons"] .side{width:76px;flex-basis:76px;padding:16px 8px 12px;align-items:center}
+html[data-sidebar="icons"] .brand{justify-content:center;padding:4px 0 16px}
+html[data-sidebar="icons"] .brand>div:last-child,html[data-sidebar="icons"] .nav-label,
+html[data-sidebar="icons"] .side-status,html[data-sidebar="icons"] .side-social,
+html[data-sidebar="icons"] .nav button span,html[data-sidebar="icons"] .nav button .badge{display:none}
+html[data-sidebar="icons"] .nav{width:100%}
+html[data-sidebar="icons"] .nav button{justify-content:center;padding:10px}
+html[data-sidebar="icons"] .nav button.on::before{left:-8px}
+html[data-surface="solid"] .card,html[data-surface="solid"] .svc,html[data-surface="solid"] .tg-item,
+html[data-surface="solid"] .opt,html[data-surface="solid"] .stg,html[data-surface="solid"] .kv>div,
+html[data-surface="solid"] .hosts .h{background:var(--panel);backdrop-filter:none}
+html[data-surface="solid"] .side{background:var(--bg2)}
+html[data-surface="solid"] .titlebar{background:var(--bg2)}
+html[data-radius="sharp"] .card,html[data-radius="sharp"] .btn,html[data-radius="sharp"] .opt,
+html[data-radius="sharp"] .stg,html[data-radius="sharp"] .svc,html[data-radius="sharp"] .tg-item,
+html[data-radius="sharp"] .modal,html[data-radius="sharp"] .input,html[data-radius="sharp"] .seg{border-radius:5px}
+html[data-radius="soft"] .card,html[data-radius="soft"] .btn,html[data-radius="soft"] .opt,
+html[data-radius="soft"] .stg,html[data-radius="soft"] .svc,html[data-radius="soft"] .tg-item,
+html[data-radius="soft"] .modal,html[data-radius="soft"] .input,html[data-radius="soft"] .seg{border-radius:11px}
+html[data-motion="slow"] .orb-ring{animation-duration:36s}
+html[data-motion="slow"] .page,html[data-motion="slow"] .pane,html[data-motion="slow"] .toast{animation-duration:.45s}
+html[data-motion="fast"] .orb-ring{animation-duration:8s}
+html[data-motion="fast"] .page,html[data-motion="fast"] .pane,html[data-motion="fast"] .toast{animation-duration:.1s}
+
+/* Light theme needs a few surface overrides because the original UI uses
+   translucent dark panels in addition to CSS variables. */
+html[data-theme="light"] .titlebar,html[data-theme="light"] .side{background:rgba(255,255,255,.88)}
+html[data-theme="light"] .titlebar{border-bottom-color:var(--line)}
+html[data-theme="light"] .side{border-right-color:var(--line)}
+html[data-theme="light"] .card,html[data-theme="light"] .svc,html[data-theme="light"] .tg-item,
+html[data-theme="light"] .opt,html[data-theme="light"] .stg,html[data-theme="light"] .kv>div,
+html[data-theme="light"] .hosts .h{background:var(--panel);color:var(--txt)}
+html[data-theme="light"] .input{background:rgba(255,255,255,.8);color:var(--txt)}
+html[data-theme="light"] .modal,html[data-theme="light"] .toast{background:rgba(255,255,255,.97);color:var(--txt)}
+html[data-theme="light"] .logbox{background:rgba(255,255,255,.85)}
+html[data-theme="light"] .logline .msg{color:var(--txt)}
+html[data-theme="light"] .mini-logo,html[data-theme="light"] .mark,html[data-theme="light"] .btn.pri{color:#fff}
+html[data-theme="light"] .haze{opacity:.42}
+html[data-theme="light"] .nav button.on{color:var(--txt)}
+html[data-theme="light"] .wctl span:last-child:hover{color:#fff}
+
+.theme-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.theme-card{padding:8px;border:1px solid var(--line);border-radius:12px;text-align:left;background:rgba(255,255,255,.025);transition:.16s}
+.theme-card:hover{transform:translateY(-2px);border-color:var(--line2)}
+.theme-card.on{border-color:var(--a1);box-shadow:0 0 0 2px rgba(185,162,255,.16)}
+.theme-preview{height:54px;border-radius:8px;display:block;position:relative;overflow:hidden}
+.theme-preview i{position:absolute;left:9px;right:9px;bottom:8px;height:25px;border:1px solid;border-radius:6px;display:block}
+.theme-card b{display:block;font-size:12px;margin-top:7px;font-weight:500}
+.theme-card small{display:block;color:var(--muted);font-size:10.5px;margin-top:2px}
+.customizer-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.customizer-grid .field{min-width:0}
+.color-row{display:flex;align-items:center;gap:8px}
+input[type="color"]{width:46px;height:32px;padding:2px;border:1px solid var(--line2);border-radius:8px;background:transparent;cursor:pointer}
+.color-row .input{flex:1;min-width:0}
+.custom-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.customization-note{font-size:11.5px;color:var(--muted);line-height:1.5;margin-top:10px}
+@media(max-width:1080px){.theme-grid{grid-template-columns:1fr 1fr}.customizer-grid{grid-template-columns:1fr}}
+
 .spinner{
   width:15px;height:15px;border-radius:50%;border:2px solid rgba(255,255,255,.2);
   border-top-color:#fff;animation:spin .7s linear infinite;display:inline-block
@@ -554,6 +648,33 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
 .pulse-track{height:3px;border-radius:100px;background:rgba(255,255,255,.08);overflow:hidden}
 .pulse-track i{display:block;height:100%;width:38%;border-radius:100px;background:linear-gradient(90deg,transparent,var(--a1),transparent);animation:sweep 1.4s infinite}
 @keyframes sweep{from{transform:translateX(-100%)}to{transform:translateX(360%)}}
+
+/* UX/accessibility refresh: clearer focus, calmer motion and usable compact windows. */
+:focus-visible{outline:2px solid var(--a1);outline-offset:3px;border-radius:7px}
+button:focus:not(:focus-visible){outline:none}
+button[disabled],input[disabled],select[disabled]{cursor:not-allowed}
+::selection{background:color-mix(in srgb,var(--a1) 34%,transparent);color:var(--txt)}
+.card{box-shadow:0 10px 32px rgba(0,0,0,.12);transition:border-color .18s ease,background .18s ease}
+.card:hover{border-color:var(--line2)}
+.btn:focus-visible,.icon-btn:focus-visible,.nav button:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--a1) 22%,transparent)}
+@media(max-width:900px){
+  .side{width:72px;flex-basis:72px;padding:12px 8px;align-items:center}
+  .brand{padding:4px 0 12px;justify-content:center}
+  .brand>div:last-child,.nav-label,.nav button span,.side-status{display:none}
+  .nav{width:100%;align-items:center}
+  .nav button{justify-content:center;padding:11px 8px}
+  .nav button i{width:20px;height:20px;flex-basis:20px}
+  .nav button .badge{position:absolute;right:2px;top:2px;min-width:15px;height:15px;font-size:9px}
+  .wrap{padding:18px 16px 30px}
+}
+@media(max-width:680px){
+  .grid-3,.grid-2,.hero,.theme-grid,.customizer-grid{grid-template-columns:1fr}
+  .phead{gap:10px}.phead h1{font-size:20px}.pills{margin-left:0}
+  .wrap{padding:14px 12px 24px}.card{padding:14px}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
 </style>
 </head>
 <body>
@@ -929,7 +1050,7 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
               </div>
               <div class="seg" data-seg="channel"><button data-v="stable" class="on">Стабильный</button><button data-v="beta">Бета</button></div>
               <button class="btn" data-act="updCheck" id="updCheck"><i data-i="refresh"></i>Проверить</button>
-              <button class="btn pri" data-act="updAll" id="updAll"><i data-i="download"></i>Обновить всё</button>
+              <button class="btn pri" data-act="updAll" id="updAll"><i data-i="download"></i>Обновить компоненты</button>
             </div>
           </div>
           <div class="card mt"><h3>Компоненты</h3><div class="mt" id="compList"></div></div>
@@ -948,8 +1069,9 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
               <h3>Автообновление</h3>
               <div class="mt">
                 <div class="set"><div class="t"><b>Проверять обновления</b><span>При запуске и далее каждый час — Zapret от Flowseal и TG WS Proxy</span></div><button class="tgl on" data-tgl="app.autoUpdateCheck"></button></div>
-                <div class="set"><div class="t"><b>Устанавливать автоматически</b><span>Новые версии Zapret и TG WS Proxy скачиваются сами; настройки и списки сохраняются</span></div><button class="tgl" data-tgl="app.autoInstall"></button></div>
-                <div class="set"><div class="t"><b>Разрешить beta/canary</b><span>Feature flag предварительных релизов. Выключите для быстрого возврата только к stable.</span></div><button class="tgl on" data-tgl="app.canaryEnabled"></button></div>
+                <div class="set"><div class="t"><b>Устанавливать автоматически</b><span>Новые версии Zapret и TG WS Proxy скачиваются сами; оболочку обновляем отдельной кнопкой</span></div><button class="tgl" data-tgl="app.autoInstall"></button></div>
+                <div class="set"><div class="t"><b>Самообновление оболочки</b><span>Только подписанные Stable/Beta-релизы, SHA-256 и резервная копия для отката</span></div><button class="btn sm ghost" data-act="updApp">Открыть</button></div>
+                <div class="set"><div class="t"><b>Разрешить Beta-релизы</b><span>Feature flag предварительных релизов. Выключите для быстрого возврата только к Stable.</span></div><button class="tgl on" data-tgl="app.canaryEnabled"></button></div>
                 <div class="set"><div class="t"><b>Через зеркало</b><span>Если GitHub недоступен напрямую</span></div><button class="tgl on" data-tgl="app.useMirror"></button></div>
                 <div class="set"><div class="t"><b>Автообновление списков zapret</b><span>service.bat check_updates (utils\check_updates.enabled)</span></div><button class="tgl on" data-tgl="zapret.checkUpdates"></button></div>
               </div>
@@ -957,6 +1079,7 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
             <div class="card">
               <h3>Что нового</h3>
               <ul class="changelog mt" id="changelog">
+                <li><code>2.5.0</code><span>Расширенная кастомизация и подписанное самообновление оболочки со Stable/Beta и откатом.</span></li>
                 <li><code>2.0.0</code><span>Zapret 2.0.0: движок winws2.exe с Lua-профилями, режим YouTube WS, новые списки. Ставится выбором версии выше.</span></li>
                 <li><code>1.10.4</code><span>Zapret 1.10.x: классический winws.exe и --dpi-desync. Остаётся доступным для откату.</span></li>
                 <li><code>v1.11.4</code><span>TG WS Proxy: стабильнее переподключение пула, HTTP/2 мультиплексирование медиа.</span></li>
@@ -989,12 +1112,51 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
                 <div class="set"><div class="t"><b>Уведомления</b><span>Сообщать о сбоях и обновлениях</span></div><button class="tgl on" data-tgl="app.notifications"></button></div>
                 <div class="set"><div class="t"><b>Тест при запуске</b><span>Быстрая проверка доступности после старта</span></div><button class="tgl" data-tgl="app.testOnStart"></button></div>
                 <div class="set"><div class="t"><b>Запускать Zapret и прокси при старте</b><span>Поднимать обход автоматически вместе с приложением</span></div><button class="tgl" data-tgl="app.autostartServices"></button></div>
+                <div class="set"><div class="t"><b>Всегда запускать от имени администратора</b><span id="adminPrivilegeHint">При включении появится стандартный запрос UAC Windows</span></div><button class="btn sm pri" id="adminPrivilegeBtn" data-act="togglePersistentAdmin">Включить</button></div>
               </div>
             </div>
             <div class="card">
-              <h3>Интерфейс</h3>
+              <div class="between" style="align-items:flex-start;gap:10px">
+                <div><h3>Оформление</h3><div class="sub" id="customizationSummary">Ночная мечта · nebula · cozy</div></div>
+                <button class="btn sm pri" data-act="randomTheme"><i data-i="spark"></i>Случайная тема</button>
+              </div>
+              <div class="theme-grid mt" id="themePresets"></div>
+              <hr class="sep">
+              <div class="customizer-grid">
+                <div class="field"><label>Два акцентных цвета</label>
+                  <div class="color-row"><input type="color" data-custom-color="a1" value="#b9a2ff" title="Основной акцент"><input type="color" data-custom-color="a2" value="#ff9fcb" title="Второй акцент"></div>
+                </div>
+                <div class="field"><label>Фон</label><select class="input" data-custom-select="background">
+                  <option value="nebula">Туманность</option><option value="aurora">Аврора</option><option value="grid">Сетка</option><option value="stars">Звёзды</option><option value="snow">Снегопад</option><option value="none">Без фона</option>
+                </select></div>
+                <div class="field"><label>Шрифт</label><select class="input" data-custom-select="font">
+                  <option value="system">Системный</option><option value="rounded">Мягкий</option><option value="mono">Моноширинный</option><option value="serif">С засечками</option>
+                </select></div>
+                <div class="field"><label>Размер интерфейса</label><select class="input" data-custom-select="fontScale">
+                  <option value="small">Мелкий</option><option value="normal">Обычный</option><option value="large">Крупный</option>
+                </select></div>
+                <div class="field"><label>Стиль панелей</label><select class="input" data-custom-select="surface">
+                  <option value="glass">Стекло</option><option value="solid">Сплошные</option>
+                </select></div>
+                <div class="field"><label>Боковая панель</label><select class="input" data-custom-select="sidebar">
+                  <option value="full">Полная</option><option value="compact">Узкая</option><option value="icons">Только значки</option>
+                </select></div>
+                <div class="field"><label>Плотность</label><select class="input" data-custom-select="density">
+                  <option value="cozy">Уютная</option><option value="compact">Компактная</option><option value="spacious">Свободная</option>
+                </select></div>
+                <div class="field"><label>Углы панелей</label><select class="input" data-custom-select="radius">
+                  <option value="round">Круглые</option><option value="soft">Мягкие</option><option value="sharp">Прямые</option>
+                </select></div>
+                <div class="field"><label>Маскот</label><select class="input" data-custom-select="mascot">
+                  <option value="夢">夢</option><option value="✦">✦</option><option value="☾">☾</option><option value="★">★</option><option value="◆">◆</option><option value="❖">❖</option>
+                </select></div>
+                <div class="field"><label>Скорость движения</label><select class="input" data-custom-select="motion">
+                  <option value="normal">Обычная</option><option value="slow">Медленная</option><option value="fast">Быстрая</option>
+                </select></div>
+                <div class="field"><label>Язык</label><select class="input" disabled><option>Русский</option></select></div>
+              </div>
               <div class="mt">
-                <div class="set"><div class="t"><b>Акцентный цвет</b><span>Цвет кнопок и индикаторов</span></div>
+                <div class="set"><div class="t"><b>Быстрые акценты</b><span>Готовые пары цветов для кнопок и индикаторов</span></div>
                   <div class="swatches" id="swatches">
                     <button class="sw on" data-a="#b9a2ff,#ff9fcb" style="background:linear-gradient(135deg,#b9a2ff,#ff9fcb)"></button>
                     <button class="sw" data-a="#7ee8c4,#7cc4ff" style="background:linear-gradient(135deg,#7ee8c4,#7cc4ff)"></button>
@@ -1002,9 +1164,10 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
                     <button class="sw" data-a="#dcdce6,#8f8fa3" style="background:linear-gradient(135deg,#dcdce6,#8f8fa3)"></button>
                   </div>
                 </div>
-                <div class="set"><div class="t"><b>Язык</b><span>Язык интерфейса</span></div><select class="input" style="width:150px" disabled><option>Русский</option></select></div>
+                <div class="set"><div class="t"><b>Прозрачность панелей</b><span>Blurs эффект для карточек и окон</span></div><button class="tgl on" data-tgl="app.customization.blur"></button></div>
                 <div class="set"><div class="t"><b>Анимации</b><span>Вращение кольца и плавные переходы</span></div><button class="tgl on" data-tgl="app.animations"></button></div>
               </div>
+              <div class="custom-actions"><button class="btn sm ghost" data-act="resetCustomization">Сбросить оформление</button><span class="customization-note">Настройки сохраняются локально и применяются сразу.</span></div>
               <hr class="sep">
               <div class="between"><div><b style="font-weight:500">Сброс настроек</b><div class="muted" style="font-size:12.5px">Вернуть всё к значениям по умолчанию</div></div><button class="btn sm danger" data-act="reset">Сбросить</button></div>
             </div>
@@ -1048,6 +1211,7 @@ table.tbl .num{font-family:var(--mono);text-align:right;white-space:nowrap}
 </div>
 <div class="toasts" id="toasts"></div>
 <div class="modal-bg" id="modalBg"><div class="modal" id="modal"></div></div>
+<script src="customization.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
