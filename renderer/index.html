@@ -295,7 +295,10 @@ input,textarea,select{font-family:inherit;font-size:inherit;color:inherit}
 .strat-big{font-size:17px;font-weight:600;letter-spacing:.2px}
 
 /* events */
-.events{display:flex;flex-direction:column;gap:2px;margin-top:10px;max-height:190px;overflow-y:auto}
+.events{display:flex;flex-direction:column;gap:2px;margin-top:10px;max-height:210px;overflow-y:auto;overflow-x:hidden;scrollbar-width:none;-ms-overflow-style:none;position:relative;mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%);-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 14px,#000 calc(100% - 14px),transparent 100%)}
+.events::-webkit-scrollbar{width:0;height:0;display:none}
+.events::after{content:'';position:absolute;left:0;right:0;bottom:0;height:28px;pointer-events:none;background:linear-gradient(to bottom,transparent,var(--bg) 85%)}
+.events::before{content:'';position:absolute;left:0;right:0;top:0;height:28px;pointer-events:none;background:linear-gradient(to bottom,var(--bg),transparent 85%)}
 .ev{display:flex;gap:10px;padding:7px 4px;border-bottom:1px solid rgba(var(--a1-rgb),.07);font-size:12.5px}
 .ev:last-child{border:0}
 .ev time{color:var(--dim);font-family:var(--mono);font-size:11px;flex:0 0 48px;padding-top:1px}
