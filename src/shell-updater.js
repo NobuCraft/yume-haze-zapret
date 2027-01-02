@@ -14,7 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const {
-  getJson, downloadWithMirrors, readJson, writeJson, paths, ensureDir, exec
+  getJson, downloadWithMirrors, readJson, writeJson, paths, ensureDir, exec, copyDirSync
 } = require('./util');
 const config = require('./config');
 const log = require('./logger');
@@ -218,7 +218,7 @@ function createBackup(options = {}) {
     const installDir = options.installDir || path.dirname(currentPath);
     if (!installDir || installDir === path.parse(installDir).root) throw new Error('Некорректная папка установки');
     const dir = path.join(root, `${id}-install`);
-    try { fs.cpSync(installDir, dir, { recursive: true, errorOnExist: true }); }
+    try { copyDirSync(installDir, dir); }
     catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
     const executable = path.join(dir, path.basename(currentPath));
     if (!fs.existsSync(executable)) { fs.rmSync(dir, { recursive: true, force: true }); throw new Error('Резервная копия установки неполна'); }

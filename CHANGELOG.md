@@ -1,3 +1,11 @@
+## 2.5.9
+
+### Fix: Ошибка обновления isDirectory на null (втора — fs.cpSync в backup)
+
+- Исправлено: ошибка Cannot read properties of null (reading 'isDirectory') на этапе backup (92%)
+- Причина: fs.cpSync() (внутренняя Node.js функция) вызывает isDirectory() на null-элементах readdirSync без проверки
+- Решение: замена fs.cpSync на copyDirSync (запатченный с null-проверкой) в createBackup
+
 ## 2.5.8
 
 ### Fix: Ошибка обновления — Cannot read properties of null (reading 'isDirectory')
