@@ -355,6 +355,7 @@ function findFiles(dir, matcher, out = [], depth = 0) {
   try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return out; }
   for (const it of items) {
     const full = path.join(dir, it.name);
+    if (!it) continue;
     if (it.isDirectory()) findFiles(full, matcher, out, depth + 1);
     else if (matcher(it.name, full)) out.push(full);
   }
@@ -378,6 +379,7 @@ function copyDirSync(src, dst) {
   for (const it of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, it.name);
     const d = path.join(dst, it.name);
+    if (!it) continue;
     if (it.isDirectory()) copyDirSync(s, d);
     else if (it.isFile()) fs.copyFileSync(s, d);
   }

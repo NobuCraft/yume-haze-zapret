@@ -277,6 +277,7 @@ function copyDir(src, dest) {
   for (const it of fs.readdirSync(src, { withFileTypes: true })) {
     const s = path.join(src, it.name);
     const d = path.join(dest, it.name);
+    if (!it) continue;
     if (it.isDirectory()) copyDir(s, d);
     else fs.copyFileSync(s, d);
   }

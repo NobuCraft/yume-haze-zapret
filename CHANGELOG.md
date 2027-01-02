@@ -1,3 +1,11 @@
+## 2.5.8
+
+### Fix: Ошибка обновления — Cannot read properties of null (reading 'isDirectory')
+
+- Исправлено: падение при обновлении из-за null-элемента в результатах readdirSync
+- Причина: на Windows readdirSync(withFileTypes) может вернуть null-элементы (junctions, сетевые пути)
+- Решение: добавлена проверка  в findFiles, copyDirSync и copyDir
+
 ## 2.5.7
 
 ### Fix: Неправильная иконка приложения в EXE
