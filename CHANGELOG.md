@@ -1,30 +1,16 @@
-## 2.5.9
-
-### Fix: Ошибка обновления isDirectory на null (втора — fs.cpSync в backup)
-
-- Исправлено: ошибка Cannot read properties of null (reading 'isDirectory') на этапе backup (92%)
-- Причина: fs.cpSync() (внутренняя Node.js функция) вызывает isDirectory() на null-элементах readdirSync без проверки
-- Решение: замена fs.cpSync на copyDirSync (запатченный с null-проверкой) в createBackup
-
-## 2.5.8
-
-### Fix: Ошибка обновления — Cannot read properties of null (reading 'isDirectory')
-
-- Исправлено: падение при обновлении из-за null-элемента в результатах readdirSync
-- Причина: на Windows readdirSync(withFileTypes) может вернуть null-элементы (junctions, сетевые пути)
-- Решение: добавлена проверка  в findFiles, copyDirSync и copyDir
-
 ## 2.5.7
 
 ### Fix: Неправильная иконка приложения в EXE
 
-- Исправлено: иконка в applicative EXE была default Electron-иконкой вместо Yume Haze Zapret
-- Причина:  в electron-builder (необходимо для Linux-сборки без wine/signtool) отключает редактирование PE-ресурсов EXE
-- Решение: добавлен post-build скрипт , который вручную заменяет иконку в PE-ресурсах EXE на 
-- Иконка теперь встроена для всех размеров (16x16, 32x32, 48x48, 64x64, 128x128, 256x256)
-- NSIS-инсталлятор уже имел правильную иконку (electron-builder ставит её напрямую)
+- Исправлено: иконка в applicative EXE была default Electron-иконкой
+- Причина:  отключает редактирование PE-ресурсов
+- Решение: post-build скрипт scripts/patch-exe-icon.py заменяет иконку в PE-ресурсах
 
-# История изменений
+### Fix: Ошибка обновления isDirectory на null
+
+- Исправлено: ошибка Cannot read properties of null (reading 'isDirectory')
+- Причина: fs.readdirSync(withFileTypes) на Windows возвращает null-элементы; fs.cpSync в backup падает
+- Решение: null-check в findFiles/copyDirSync/copyDir; backup через robocopy (execSyncSafe)
 
 ## 2.5.6 — 2027-01-02
 

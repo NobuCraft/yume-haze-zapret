@@ -354,8 +354,8 @@ function findFiles(dir, matcher, out = [], depth = 0) {
   let items = [];
   try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return out; }
   for (const it of items) {
-    const full = path.join(dir, it.name);
     if (!it) continue;
+    const full = path.join(dir, it.name);
     if (it.isDirectory()) findFiles(full, matcher, out, depth + 1);
     else if (matcher(it.name, full)) out.push(full);
   }
@@ -377,9 +377,9 @@ function execSyncSafe(cmd, args = [], { timeout = 15000 } = {}) {
 function copyDirSync(src, dst) {
   fs.mkdirSync(dst, { recursive: true });
   for (const it of fs.readdirSync(src, { withFileTypes: true })) {
+    if (!it) continue;
     const s = path.join(src, it.name);
     const d = path.join(dst, it.name);
-    if (!it) continue;
     if (it.isDirectory()) copyDirSync(s, d);
     else if (it.isFile()) fs.copyFileSync(s, d);
   }

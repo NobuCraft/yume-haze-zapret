@@ -14,7 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const {
-  getJson, downloadWithMirrors, readJson, writeJson, paths, ensureDir, exec, copyDirSync
+  getJson, downloadWithMirrors, readJson, writeJson, paths, ensureDir, exec, execSyncSafe, copyDirSync
 } = require('./util');
 const config = require('./config');
 const log = require('./logger');
@@ -218,7 +218,12 @@ function createBackup(options = {}) {
     const installDir = options.installDir || path.dirname(currentPath);
     if (!installDir || installDir === path.parse(installDir).root) throw new Error('Некорректная папка установки');
     const dir = path.join(root, `${id}-install`);
-    try { copyDirSync(installDir, dir); }
+    try {
+      // robocopy robust на Windows: справляется с junction/symlink/null-entries
+      const r = execSyncSafe('robocopy', [installDir, dir, '/E', '/COPY:DAT', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { timeout: 300000 });
+      // robocopy: 0-7 = успех, 8+ = ошибка
+      if (r.code !== null && r.code > 7) throw new Error('robocopy failed: ' + (r.stderr || r.stdout || ('code=' + r.code)));
+    }
     catch (e) { fs.rmSync(dir, { recursive: true, force: true }); throw e; }
     const executable = path.join(dir, path.basename(currentPath));
     if (!fs.existsSync(executable)) { fs.rmSync(dir, { recursive: true, force: true }); throw new Error('Резервная копия установки неполна'); }

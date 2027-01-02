@@ -275,9 +275,9 @@ function restoreUserLists(d = dir(), saved = {}) {
 function copyDir(src, dest) {
   ensureDir(dest);
   for (const it of fs.readdirSync(src, { withFileTypes: true })) {
+    if (!it) continue;
     const s = path.join(src, it.name);
     const d = path.join(dest, it.name);
-    if (!it) continue;
     if (it.isDirectory()) copyDir(s, d);
     else fs.copyFileSync(s, d);
   }
