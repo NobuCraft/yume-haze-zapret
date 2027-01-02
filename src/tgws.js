@@ -173,6 +173,98 @@ function buildArgs() {
   return a;
 }
 
+/* PS-скрипт для запуска TgWsProxy.exe на скрытом рабочем столе.
+   На скрытом столе pystray не может добавить трей-иконку в видимую область
+   уведомлений, поэтому иконка в трее не появляется. */
+const HIDDEN_DESKTOP_PS = `param([Parameter(Mandatory=$true)][string]$ExePath,[string]$WorkDir = "")
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class HiddenDesktop {
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    public struct STARTUPINFOW {
+        public uint cb;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpReserved;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpDesktop;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpTitle;
+        public uint dwX; public uint dwY; public uint dwXSize; public uint dwYSize;
+        public uint dwXCountChars; public uint dwYCountChars;
+        public uint dwFillAttribute; public uint dwFlags;
+        public ushort wShowWindow; public ushort cbReserved2;
+        public IntPtr lpReserved2; public IntPtr hStdInput;
+        public IntPtr hStdOutput; public IntPtr hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_INFORMATION {
+        public IntPtr hProcess; public IntPtr hThread;
+        public uint dwProcessId; public uint dwThreadId;
+    }
+    [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    public static extern IntPtr CreateDesktopW(string lpName, IntPtr lpDefaultAttributes, IntPtr hDevMode, IntPtr hInstance, uint dwFlags);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    public static extern bool CreateProcessW(string lpApplicationName, StringBuilder lpCommandLine, IntPtr lpProcessAttributes, IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFOW lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+}
+'@
+$desktopName = "YumeHazeTgWsDesktop"
+$desktop = [HiddenDesktop]::CreateDesktopW($desktopName, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, 0)
+if ($desktop -eq [IntPtr]::Zero) {
+    $desktop = [HiddenDesktop]::CreateDesktopW($desktopName, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, 0x00000100)
+    if ($desktop -eq [IntPtr]::Zero) { Write-Error "Failed to create hidden desktop"; exit 1 }
+}
+$si = New-Object HiddenDesktop+STARTUPINFOW
+$si.cb = [System.Runtime.InteropServices.Marshal]::SizeOf($si)
+$si.lpReserved = $null; $si.lpDesktop = $desktopName; $si.lpTitle = $null
+$si.dwFlags = 0; $si.wShowWindow = 0
+$pi = New-Object HiddenDesktop+PROCESS_INFORMATION
+$cmdLine = '"' + $ExePath + '"'
+if (-not $WorkDir) { $WorkDir = Split-Path -Parent $ExePath }
+$result = [HiddenDesktop]::CreateProcessW($null, $cmdLine, [IntPtr]::Zero, [IntPtr]::Zero, $false, 0, $null, $WorkDir, [ref]$si, [ref]$pi)
+if ($result) {
+    [System.Runtime.InteropServices.Marshal]::CloseHGlobal($pi.hProcess)
+    [System.Runtime.InteropServices.Marshal]::CloseHGlobal($pi.hThread)
+    Write-Output "OK:$($pi.dwProcessId)"
+    exit 0
+} else {
+    Write-Error "Failed to create process: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+    exit 1
+}
+`;
+
+/* Запускает TgWsProxy.exe на скрытом рабочем столе через PowerShell-скрипт.
+   Процесс запускается независимым от родителя (CreateProcess), продолжает
+   работать после завершения PowerShell. Логи прокси идут в proxy.log. */
+async function launchHidden(exePath) {
+  const os = require('os');
+  const scriptPath = path.join(os.tmpdir(), 'yume-haze-tgws-hidden.ps1');
+  fs.writeFileSync(scriptPath, HIDDEN_DESKTOP_PS, 'utf8');
+  try {
+    const cwd = path.dirname(exePath);
+    const r = await new Promise((resolve, reject) => {
+      const ps = spawn('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', scriptPath,
+        '-ExePath', exePath,
+        '-WorkDir', cwd
+      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      ps.stdout.on('data', d => { out += d.toString(); });
+      ps.stderr.on('data', d => { out += d.toString(); });
+      ps.on('exit', (code) => {
+        if (code === 0) resolve(out);
+        else reject(new Error('Скрипт скрытого рабочего стола завершился с кодом ' + code + ': ' + out));
+      });
+      ps.on('error', e => reject(e));
+    });
+    const m = r.match(/OK:(\d+)/);
+    if (m) log.info('TG', `Прокси запущен на скрытом рабочем столе (PID ${m[1]})`);
+    else log.info('TG', 'Прокси запущен на скрытом рабочем столе');
+    return r;
+  } finally {
+    try { fs.unlinkSync(scriptPath); } catch (_) {}
+  }
+}
+
 /* ---------------- запуск ---------------- */
 async function start() {
   if (!IS_WIN) throw new Error('TG WS Proxy работает только в Windows');
@@ -199,19 +291,13 @@ async function start() {
 
   log.info('TG', `Запуск: TgWsProxy.exe (порт ${cfgWritten.port}, секрет ${String(cfgWritten.secret || '').slice(0, 6)}…, pool ${cfgWritten.pool_size})`);
   resetIssues();
-  child = spawn(bin(), [], {
-    cwd: path.dirname(bin()), windowsHide: true, detached: false,
-    stdio: ['ignore', 'pipe', 'pipe']
-  });
-  child.stdout.on('data', d => onOutput(d));
-  child.stderr.on('data', d => onOutput(d));
+  // Запускаем на скрытом рабочем столе, чтобы pystray не мог добавить трей-иконку
+  // в видимую область уведомлений. Логи прокси идут в proxy.log — читаем их через
+  // startLogWatch, stdout/stderr прокси (tray-сборка) не использует.
+  await launchHidden(bin());
   // логи прокси пишет в файл TgWsProxy_data/proxy.log — читаем его тоже
   startLogWatch();
-  child.on('exit', (code, sig) => {
-    log.info('TG', `Процесс завершился (код ${code}${sig ? ', ' + sig : ''})`);
-    child = null; startedAt = null;
-  });
-  child.on('error', e => log.error('TG', `spawn: ${e.message}`));
+  child = { kill() {} };  // фиктивный handle для compat с stop() (процесс на скрытом столе умрет через killByName)
 
   const listening = await waitPort(Number(t.port), 15000);
   if (!listening) {
