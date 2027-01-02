@@ -1,4 +1,4 @@
-# Yume Haze Zapret 2.5.3
+# Yume Haze Zapret 2.5.7
 
 Приложение для Windows — графическая оболочка для **Zapret**
 ([Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube/releases))
